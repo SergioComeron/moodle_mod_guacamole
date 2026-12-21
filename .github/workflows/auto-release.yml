@@ -7,7 +7,7 @@ on:
 
 jobs:
   auto-release:
-    name: Tag, update changelog and build release
+    name: Tag and build release
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -34,87 +34,6 @@ jobs:
           else
             echo "EXISTS=false" >> $GITHUB_OUTPUT
           fi
-
-      - name: Generate CHANGELOG entry
-        if: steps.tagcheck.outputs.EXISTS == 'false'
-        run: |
-          python3 << 'PYEOF'
-          import subprocess, re, os
-          from datetime import date
-
-          version = os.environ.get('VERSION', '')
-          today = date.today().strftime('%Y-%m-%d')
-
-          # Get previous tag
-          result = subprocess.run(['git', 'tag', '--sort=-version:refname'], capture_output=True, text=True)
-          tags = [t.strip() for t in result.stdout.strip().split('\n') if t.strip()]
-          prev_tag = tags[0] if tags else None
-
-          # Get commits since previous tag (or all commits)
-          if prev_tag:
-              log_cmd = ['git', 'log', f'{prev_tag}..HEAD', '--pretty=format:%s', '--no-merges']
-          else:
-              log_cmd = ['git', 'log', '--pretty=format:%s', '--no-merges']
-          result = subprocess.run(log_cmd, capture_output=True, text=True)
-          commits = [c.strip() for c in result.stdout.strip().split('\n') if c.strip()]
-
-          # Group by type
-          groups = {
-              'Nuevas funcionalidades': [],
-              'Correcciones': [],
-              'Documentación': [],
-              'Otros cambios': [],
-          }
-          for msg in commits:
-              low = msg.lower()
-              if low.startswith('feat:') or low.startswith('feat('):
-                  groups['Nuevas funcionalidades'].append(re.sub(r'^[Ff]eat\S*\s*', '', msg))
-              elif low.startswith('fix:') or low.startswith('fix('):
-                  groups['Correcciones'].append(re.sub(r'^[Ff]ix\S*\s*', '', msg))
-              elif low.startswith('docs:') or low.startswith('docs('):
-                  groups['Documentación'].append(re.sub(r'^[Dd]ocs\S*\s*', '', msg))
-              else:
-                  groups['Otros cambios'].append(msg)
-
-          # Build new section
-          section = f'## [{version}] - {today}\n\n'
-          for title, items in groups.items():
-              if items:
-                  section += f'### {title}\n'
-                  for item in items:
-                      section += f'- {item}\n'
-                  section += '\n'
-
-          # Update CHANGELOG.md
-          if os.path.exists('CHANGELOG.md'):
-              with open('CHANGELOG.md', 'r') as f:
-                  content = f.read()
-              lines = content.split('\n')
-              insert_at = 0
-              for i, line in enumerate(lines):
-                  if line.startswith('## '):
-                      insert_at = i
-                      break
-              new_lines = lines[:insert_at] + section.split('\n') + lines[insert_at:]
-              new_content = '\n'.join(new_lines)
-          else:
-              new_content = f'# Changelog\n\n{section}'
-
-          with open('CHANGELOG.md', 'w') as f:
-              f.write(new_content)
-          print(f"CHANGELOG updated for {version}")
-          PYEOF
-        env:
-          VERSION: ${{ steps.version.outputs.VERSION }}
-
-      - name: Commit CHANGELOG
-        if: steps.tagcheck.outputs.EXISTS == 'false'
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add CHANGELOG.md
-          git diff --staged --quiet || git commit -m "Docs: actualizar CHANGELOG para ${{ steps.version.outputs.VERSION }} [skip ci]"
-          git push
 
       - name: Create and push tag
         if: steps.tagcheck.outputs.EXISTS == 'false'
@@ -147,12 +66,17 @@ jobs:
           mv /tmp/guacamole-${{ steps.version.outputs.VERSION }}.zip $GITHUB_WORKSPACE/
 
       - name: Extract changelog for this version
+        id: notes
         if: steps.tagcheck.outputs.EXISTS == 'false'
         run: |
           VERSION=${{ steps.version.outputs.VERSION }}
           NOTES=$(awk "/^## \[${VERSION}\]/{found=1; next} found && /^## \[/{exit} found{print}" CHANGELOG.md)
-          [ -z "$NOTES" ] && NOTES="Ver CHANGELOG.md para detalles."
-          echo "$NOTES" > release_notes.txt
+          if [ -z "$NOTES" ]; then
+            echo "HAS_NOTES=false" >> $GITHUB_OUTPUT
+          else
+            echo "$NOTES" > release_notes.txt
+            echo "HAS_NOTES=true" >> $GITHUB_OUTPUT
+          fi
 
       - name: Create GitHub Release
         if: steps.tagcheck.outputs.EXISTS == 'false'
@@ -160,5 +84,6 @@ jobs:
         with:
           tag_name: ${{ steps.version.outputs.VERSION }}
           files: guacamole-${{ steps.version.outputs.VERSION }}.zip
-          body_path: release_notes.txt
+          body_path: ${{ steps.notes.outputs.HAS_NOTES == 'true' && 'release_notes.txt' || '' }}
+          generate_release_notes: ${{ steps.notes.outputs.HAS_NOTES != 'true' }}
           name: "guacamole ${{ steps.version.outputs.VERSION }}"

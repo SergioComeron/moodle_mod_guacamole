@@ -1,5 +1,39 @@
 # Changelog
 
+## [v1.10] - 2026-12-21
+
+### Correcciones
+- add a single blank line after file docblocks
+- compatibilidad con Moodle 5.2 (MOD_PURPOSE_INTERFACE eliminado en MDL-87425)
+
+### Otros cambios
+- chore: update README, add Moodle 5.2 CI and PR template, bump to v1.10
+- chore(deps): bump google/apiclient
+- chore(deps): regenerate vendor for google/apiclient 2.20.2
+- chore(deps): bump google/apiclient
+
+
+## [v1.9] - 2026-08-22
+
+### Correcciones
+- upgrade guzzle, psr7, and phpseclib to close GHSA alerts
+
+### Otros cambios
+- release: bump to v1.9 and update build date to 2026082200
+- release: bump to v1.8 and update build date to 2026052501
+- chore(deps): bump google/apiclient
+
+
+## [v1.8] - 2026-05-25
+
+### Correcciones
+- recover VM when disk exists but GCP instance was manually deleted
+- handle GCP 404 gracefully in deleteinstance and deletedisk
+
+### Otros cambios
+- release: bump to v1.8 and update build date to 2026052501
+
+
 ## [v1.7] - 2026-05-04
 
 ### Correcciones
