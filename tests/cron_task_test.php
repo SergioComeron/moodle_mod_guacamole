@@ -193,6 +193,41 @@ final class cron_task_test extends \advanced_testcase {
     }
 
     /**
+     * A creating computer older than 30 minutes qualifies for orphan cleanup.
+     */
+    public function test_orphaned_creating_older_than_30min_qualifies_for_cleanup(): void {
+        global $DB, $CFG;
+
+        $user = $this->getDataGenerator()->create_user();
+        $now = time();
+
+        $computer = new \stdClass();
+        $computer->imageid = $this->image->id;
+        $computer->userid = $user->id;
+        $computer->cloudimage = 'test-image';
+        $computer->guaidconnection = null;
+        $computer->state = 'creating';
+        $computer->timecreated = $now - 3600;
+        $computer->timelaststart = $now - 1801; // Older than 30 min.
+        $computer->timelaststop = 0;
+        $computer->minutestoshutdown = 30;
+        $computer->daystodelete = 3;
+        $computer->timetodelete = $now + 3 * 86400;
+        $computer->root = $CFG->wwwroot;
+        $DB->insert_record('guacamole_computers', $computer);
+
+        $loadingstale = $now - 1800;
+        $stalled = $DB->get_records_select(
+            'guacamole_computers',
+            '(state = ? OR state = ?) AND root = ? AND timelaststart < ?',
+            ['loading', 'creating', $CFG->wwwroot, $loadingstale]
+        );
+
+        $this->assertCount(1, $stalled);
+        $this->assertEquals('creating', reset($stalled)->state);
+    }
+
+    /**
      * A started computer with null guaidconnection is still eligible for shutdown checks.
      */
     public function test_started_computer_with_null_guaidconnection_is_processable(): void {

@@ -54,14 +54,15 @@ class cron_task extends \core\task\scheduled_task {
 
         $now = time();
 
-        // Clean up machines stuck in 'loading' for more than 30 minutes.
-        // This happens when the user closes the loading tab before status.php
-        // can update the state to 'started'.
+        // Clean up machines stuck in 'loading' or 'creating' for more than 30 minutes.
+        // Loading orphans happen when the user closes the loading tab before status.php
+        // can update the state to 'started'. Creating orphans happen when PHP dies
+        // after claiming the unique (imageid, userid) mutex and before GCP finishes.
         $loadingstale = $now - 1800;
         $stalloading = $DB->get_records_select(
             'guacamole_computers',
-            'state = ? AND root = ? AND timelaststart < ?',
-            ['loading', $CFG->wwwroot, $loadingstale]
+            '(state = ? OR state = ?) AND root = ? AND timelaststart < ?',
+            ['loading', 'creating', $CFG->wwwroot, $loadingstale]
         );
         foreach ($stalloading as $stalled) {
             $stalled->state = 'stopped';
