@@ -74,7 +74,13 @@ final class PrivateKey extends EC implements Common\PrivateKey
             }
             if (function_exists('sodium_crypto_scalarmult')) {
                 $dA = str_pad($this->dA->toBytes(), 32, "\0", STR_PAD_LEFT);
-                return sodium_crypto_scalarmult($dA, $coordinates);
+                try {
+                    return sodium_crypto_scalarmult($dA, $coordinates);
+                } catch (\SodiumException $e) {
+                    if (self::$forcedEngine == 'libsodium') {
+                        throw new BadConfigurationException('Engine libsodium is forced but was unable to perform multiplication because of ' . $e->getMessage());
+                    }
+                }
             }
         }
 
@@ -193,7 +199,7 @@ final class PrivateKey extends EC implements Common\PrivateKey
             $r = strrev($r);
             $r = new BigInteger($r, 256);
             list(, $r) = $r->divide($order);
-            $R = $curve->multiplyPoint($curve->getBasePoint(), $r);
+            $R = $curve->multiplyPoint($curve->getBasePoint(), self::padNonce($r, $order));
             $R = $curve->encodePoint($R);
             $k = $hash->hash($dom . $R . $A . $message);
             $k = strrev($k);
@@ -247,13 +253,13 @@ final class PrivateKey extends EC implements Common\PrivateKey
 
         while (true) {
             $k = BigInteger::randomRange(self::$one, $order->subtract(self::$one));
-            list($x, $y) = $this->curve->multiplyPoint($this->curve->getBasePoint(), $k);
+            list($x, $y) = $this->curve->multiplyPoint($this->curve->getBasePoint(), self::padNonce($k, $order));
             $x = $x->toBigInteger();
             list(, $r) = $x->divide($order);
             if ($r->equals(self::$zero)) {
                 continue;
             }
-            $kinv = $k->modInverse($order);
+            $kinv = self::invertNonce($k, $order);
             $temp = $z->add($dA->multiply($r));
             $temp = $kinv->multiply($temp);
             list(, $s) = $temp->divide($order);
