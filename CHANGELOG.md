@@ -1,5 +1,18 @@
 # Changelog
 
+## [v1.10] - 2026-12-21
+
+### Correcciones
+- add a single blank line after file docblocks
+- compatibilidad con Moodle 5.2 (MOD_PURPOSE_INTERFACE eliminado en MDL-87425)
+
+### Otros cambios
+- chore: update README, add Moodle 5.2 CI and PR template, bump to v1.10
+- chore(deps): bump google/apiclient
+- chore(deps): regenerate vendor for google/apiclient 2.20.2
+- chore(deps): bump google/apiclient
+
+
 ## [v1.9] - 2026-08-22
 
 ### Correcciones
