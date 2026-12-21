@@ -49,10 +49,14 @@ $PAGE->set_context($context);
 
 $guacamoleimage      = $DB->get_record('guacamole_images', ['id' => $imageid]);
 $instancesavailables = $guacamoleimage->maxnuminstances - getComputersUsed($imageid);
-$guacamolecomputer   = $DB->get_record('guacamole_computers', ['id' => $computerid]);
+if ($computerid) {
+    $guacamolecomputer = $DB->get_record('guacamole_computers', ['id' => $computerid]);
+} else {
+    $guacamolecomputer = $DB->get_record('guacamole_computers', ['userid' => $userid, 'imageid' => $imageid]);
+}
 
 $stateblocked = $guacamolecomputer != null &&
-    in_array($guacamolecomputer->state, ['deleting', 'loading', 'shutdown']);
+    in_array($guacamolecomputer->state, ['deleting', 'loading', 'creating', 'shutdown']);
 
 $title       = get_string('vm_title', 'guacamole');
 $creating    = get_string('vm_creating', 'guacamole');
@@ -157,6 +161,7 @@ if ($stateblocked) {
     echo '  fetch(' . $statusurl . ',{method:"POST",body:statusParams})';
     echo '    .then(function(r){return r.json();})';
     echo '    .then(function(d){';
+    echo '      if(d.error){showError(d.error);return;}';
     echo '      if(d.message){setProgress(Math.min(progress+3,92),d.message);}';
     echo '      if(d.ready){';
     echo '        setProgress(92,' . json_encode($readymsg) . ');';
@@ -177,18 +182,22 @@ if ($stateblocked) {
     echo '}';
 
     echo 'var loadParams=new URLSearchParams(' . $params . ');';
-    echo 'fetch(' . $loadurl . ',{method:"POST",body:loadParams})';
-    echo '  .then(function(r){if(!r.ok){throw new Error(r.status);}return r.json();})';
-    echo '  .then(function(data){';
-    echo '    if(data.error){throw new Error(data.error);}';
-    echo '    clearInterval(phase1);';
-    echo '    urlG=data.urlG;';
-    echo '    waitSecs=data.waitSecs||0;';
-    echo '    if(!data.isNew){setProgress(55,msgRestarting);}else{setProgress(55);}';
-    echo '    if(data.waitSecs===0){setProgress(100);setTimeout(function(){document.location.href=urlG;},600);}';
-    echo '    else{setTimeout(pollStatus,5000);}';
-    echo '  })';
-    echo '  .catch(function(e){showError(e&&e.message?e.message:null);});';
+    echo 'function requestLoad(){';
+    echo '  fetch(' . $loadurl . ',{method:"POST",body:loadParams})';
+    echo '    .then(function(r){if(!r.ok){throw new Error(r.status);}return r.json();})';
+    echo '    .then(function(data){';
+    echo '      if(data.inProgress){setTimeout(requestLoad,5000);return;}';
+    echo '      if(data.error){throw new Error(data.error);}';
+    echo '      clearInterval(phase1);';
+    echo '      urlG=data.urlG;';
+    echo '      waitSecs=data.waitSecs||0;';
+    echo '      if(!data.isNew){setProgress(55,msgRestarting);}else{setProgress(55);}';
+    echo '      if(data.waitSecs===0){setProgress(100);setTimeout(function(){document.location.href=urlG;},600);}';
+    echo '      else{setTimeout(pollStatus,5000);}';
+    echo '    })';
+    echo '    .catch(function(e){showError(e&&e.message?e.message:null);});';
+    echo '}';
+    echo 'requestLoad();';
     echo '</script>';
 } else {
     echo '<p class="msg">' . s($noavail) . '</p>';

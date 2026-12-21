@@ -27,15 +27,445 @@
 
 defined('MOODLE_INTERNAL') || die();
 
-/*
- * Does something really useful with the passed things
+/** Seconds after which a 'creating' computer record is treated as abandoned. */
+define('GUACAMOLE_CREATING_STALE_SECS', 1800);
+
+/** Maximum seconds to wait for a GCP instance to reach RUNNING after start/create. */
+define('GUACAMOLE_RUNNING_TIMEOUT_SECS', 180);
+
+/** Seconds between GCP instance status polls while waiting for RUNNING. */
+define('GUACAMOLE_RUNNING_POLL_SECS', 3);
+
+/**
+ * Builds a guacamole_computers record for a user and image.
  *
- * @param array $things
- * @return object
- *function guacamole_do_something_useful(array $things) {
- *    return new stdClass();
- *}
+ * @param stdClass $image The guacamole_images record.
+ * @param stdClass $user The Moodle user record.
+ * @param stdClass $guacamole The guacamole activity record.
+ * @param string $state Initial computer state.
+ * @param int $now Unix timestamp used for created/start/delete fields.
+ * @return stdClass Unsaved computer record.
  */
+function guacamole_new_computer_record(
+    stdClass $image,
+    stdClass $user,
+    stdClass $guacamole,
+    string $state,
+    int $now
+): stdClass {
+    global $CFG;
+
+    $record = new stdClass();
+    $record->imageid = $image->id;
+    $record->userid = $user->id;
+    $record->cloudimage = $image->cloudimage;
+    $record->guaidconnection = '';
+    $record->state = $state;
+    $record->timecreated = $now;
+    $record->timelaststart = $now;
+    $record->timelaststop = 0;
+    $record->minutestoshutdown = $guacamole->minutestoshutdown;
+    $record->daystodelete = $guacamole->daystodelete;
+    $record->timetodelete = $now + ($guacamole->daystodelete * 60 * 60 * 24);
+    $record->root = $CFG->wwwroot;
+
+    return $record;
+}
+
+/**
+ * Returns whether a creating record is old enough to be treated as abandoned.
+ *
+ * @param stdClass $computer The guacamole_computers record.
+ * @param int|null $now Unix timestamp, or null to use the current time.
+ * @return bool
+ */
+function guacamole_creating_is_stale(stdClass $computer, ?int $now = null): bool {
+    $now = $now ?? time();
+    return $computer->state === 'creating'
+        && (int) $computer->timelaststart < ($now - GUACAMOLE_CREATING_STALE_SECS);
+}
+
+/**
+ * Emits the in-progress JSON payload used when another request holds the creation mutex.
+ *
+ * @return void
+ */
+function guacamole_emit_creation_inprogress(): void {
+    http_response_code(200);
+    echo json_encode([
+        'inProgress' => true,
+        'error' => get_string('vm_creationinprogress', 'guacamole'),
+    ]);
+}
+
+/**
+ * Claims exclusive rights to create a computer for this user and image.
+ *
+ * Inserts a guacamole_computers row in state 'creating' before any GCP call.
+ * The unique (imageid, userid) key makes a concurrent duplicate INSERT fail,
+ * so only one request proceeds to createInstance(). If a row already exists,
+ * a non-stale 'creating' state means another request is in progress; any other
+ * state is reclaimed under a row lock.
+ *
+ * @param stdClass $image The guacamole_images record.
+ * @param stdClass $user The Moodle user record.
+ * @param stdClass $guacamole The guacamole activity record.
+ * @return stdClass Object with claimed (bool), inprogress (bool) and record (?stdClass).
+ */
+function guacamole_claim_computer_creation(stdClass $image, stdClass $user, stdClass $guacamole): stdClass {
+    global $DB;
+
+    $result = (object) [
+        'claimed' => false,
+        'inprogress' => false,
+        'record' => null,
+    ];
+
+    $now = time();
+    $existing = $DB->get_record('guacamole_computers', [
+        'imageid' => $image->id,
+        'userid' => $user->id,
+    ]);
+
+    if (!$existing) {
+        $record = guacamole_new_computer_record($image, $user, $guacamole, 'creating', $now);
+        try {
+            $record->id = $DB->insert_record('guacamole_computers', $record);
+            $result->claimed = true;
+            $result->record = $record;
+            return $result;
+        } catch (dml_exception $e) {
+            $existing = $DB->get_record('guacamole_computers', [
+                'imageid' => $image->id,
+                'userid' => $user->id,
+            ]);
+            if (!$existing) {
+                throw $e;
+            }
+        }
+    }
+
+    $result->record = $existing;
+    if ($existing->state === 'creating' && !guacamole_creating_is_stale($existing, $now)) {
+        $result->inprogress = true;
+        return $result;
+    }
+
+    $transaction = $DB->start_delegated_transaction();
+    try {
+        $locked = $DB->get_record_sql(
+            'SELECT * FROM {guacamole_computers} WHERE id = ? FOR UPDATE',
+            [$existing->id],
+            MUST_EXIST
+        );
+        if ($locked->state === 'creating' && !guacamole_creating_is_stale($locked, $now)) {
+            $transaction->allow_commit();
+            $result->record = $locked;
+            $result->inprogress = true;
+            return $result;
+        }
+
+        $locked->state = 'creating';
+        $locked->timelaststart = $now;
+        $locked->cloudimage = $image->cloudimage;
+        $DB->update_record('guacamole_computers', $locked);
+        $transaction->allow_commit();
+
+        $result->claimed = true;
+        $result->record = $locked;
+        return $result;
+    } catch (Throwable $e) {
+        $transaction->rollback($e);
+    }
+
+    return $result;
+}
+
+/**
+ * Marks a claimed computer as loading after GCP creation succeeded.
+ *
+ * @param stdClass $computer The claimed guacamole_computers record.
+ * @param string|int|null $guaidconnection Guacamole connection identifier.
+ * @return stdClass Updated computer record.
+ */
+function guacamole_finish_computer_creation(stdClass $computer, $guaidconnection): stdClass {
+    global $DB;
+
+    $computer->state = 'loading';
+    $computer->guaidconnection = $guaidconnection;
+    $DB->update_record('guacamole_computers', $computer);
+
+    return $computer;
+}
+
+/**
+ * Releases a creating claim after GCP or later setup failed.
+ *
+ * If the persistent disk exists, the row is kept as stopped so the user can retry.
+ * Otherwise the creating row is deleted so the unique mutex is freed.
+ *
+ * @param stdClass $computer The claimed guacamole_computers record.
+ * @param bool $diskexists Whether the GCP disk currently exists.
+ */
+function guacamole_abort_computer_creation(stdClass $computer, bool $diskexists): void {
+    global $DB;
+
+    $current = $DB->get_record('guacamole_computers', ['id' => $computer->id]);
+    if (!$current || $current->state !== 'creating') {
+        return;
+    }
+
+    if ($diskexists) {
+        $current->state = 'stopped';
+        $current->timelaststop = time();
+        $DB->update_record('guacamole_computers', $current);
+        return;
+    }
+
+    $DB->delete_records('guacamole_computers', ['id' => $current->id]);
+}
+
+/**
+ * Returns whether a GCP instance status is a terminal non-running state.
+ *
+ * STOPPING and SUSPENDING mean the VM is leaving (or never entering) RUNNING.
+ * STOPPED, TERMINATED and SUSPENDED are treated as terminal once observed:
+ * after a completed start/create operation they indicate the VM is not coming up.
+ *
+ * @param string $status GCP instance status string.
+ * @return bool
+ */
+function guacamole_gcp_status_is_terminal(string $status): bool {
+    return in_array($status, ['TERMINATED', 'STOPPED', 'STOPPING', 'SUSPENDED', 'SUSPENDING'], true);
+}
+
+/**
+ * Polls a GCP status provider until the instance is RUNNING.
+ *
+ * Retries while the instance is still starting (PROVISIONING, STAGING, REPAIRING
+ * or not yet visible). Fails immediately on a terminal non-running state or when
+ * the status provider throws. Does not change the computer database state.
+ *
+ * The Guacamole readiness delay ($CFG->guacamole_seconds_wait / waitSecs) is
+ * independent of this poll: callers should wait for RUNNING first, then apply
+ * that delay so the guest OS and Guacamole can finish booting.
+ *
+ * @param callable $statusprovider Callback returning the current GCP status string.
+ * @param int|null $timeoutsecs Maximum seconds to wait, or null for the default timeout.
+ * @param int|null $intervalsecs Seconds between polls, or null for the default interval.
+ * @param callable|null $sleeper Optional sleeper used by tests; defaults to sleep().
+ * @param callable|null $clock Optional clock returning a Unix timestamp; defaults to time().
+ * @return string Always RUNNING on success.
+ * @throws moodle_exception If the instance reaches a terminal state, the API fails, or the wait times out.
+ */
+function guacamole_wait_for_instance_running(
+    callable $statusprovider,
+    ?int $timeoutsecs = null,
+    ?int $intervalsecs = null,
+    ?callable $sleeper = null,
+    ?callable $clock = null
+): string {
+    $timeoutsecs = $timeoutsecs ?? GUACAMOLE_RUNNING_TIMEOUT_SECS;
+    $intervalsecs = $intervalsecs ?? GUACAMOLE_RUNNING_POLL_SECS;
+    $sleeper = $sleeper ?? static function (int $seconds): void {
+        if ($seconds > 0) {
+            sleep($seconds);
+        }
+    };
+    $clock = $clock ?? static function (): int {
+        return time();
+    };
+
+    $deadline = $clock() + max(0, $timeoutsecs);
+    $laststatus = '';
+
+    while (true) {
+        try {
+            $laststatus = (string) $statusprovider();
+        } catch (Throwable $e) {
+            throw new moodle_exception('gcperror', 'mod_guacamole', '', $e->getMessage());
+        }
+
+        if ($laststatus === 'RUNNING') {
+            return 'RUNNING';
+        }
+
+        if (guacamole_gcp_status_is_terminal($laststatus)) {
+            throw new moodle_exception('vm_startfailed', 'mod_guacamole', '', $laststatus);
+        }
+
+        $now = $clock();
+        if ($now >= $deadline) {
+            throw new moodle_exception(
+                'vm_starttimeout',
+                'mod_guacamole',
+                '',
+                $laststatus !== '' ? $laststatus : 'UNKNOWN'
+            );
+        }
+
+        $sleeper(min($intervalsecs, max(0, $deadline - $now)));
+    }
+}
+
+/**
+ * Marks a computer as started after GCP has confirmed RUNNING.
+ *
+ * @param stdClass $computer The guacamole_computers record.
+ * @return stdClass Updated computer record.
+ */
+function guacamole_mark_computer_started(stdClass $computer): stdClass {
+    global $DB;
+
+    $current = $DB->get_record('guacamole_computers', ['id' => $computer->id], '*', MUST_EXIST);
+    if ($current->state !== 'started') {
+        $current->state = 'started';
+        $DB->update_record('guacamole_computers', $current);
+    }
+
+    $computer->state = 'started';
+    return $current;
+}
+
+/**
+ * Moves a computer to stopped after a failed start or GCP verification.
+ *
+ * Leaves deleting/shutdown rows unchanged. Used when the instance never reaches
+ * RUNNING, enters a terminal GCP state, or the Compute API returns an error.
+ *
+ * @param stdClass $computer The guacamole_computers record.
+ * @return stdClass|null Updated record, or null if the row no longer exists.
+ */
+function guacamole_mark_computer_start_failed(stdClass $computer): ?stdClass {
+    global $DB;
+
+    $current = $DB->get_record('guacamole_computers', ['id' => $computer->id]);
+    if (!$current) {
+        return null;
+    }
+
+    if (in_array($current->state, ['deleting', 'shutdown'], true)) {
+        return $current;
+    }
+
+    $current->state = 'stopped';
+    $current->timelaststop = time();
+    $DB->update_record('guacamole_computers', $current);
+    $computer->state = 'stopped';
+
+    return $current;
+}
+
+/**
+ * Waits until GCP reports RUNNING, then marks the computer started.
+ *
+ * On timeout, a terminal GCP state, or an API error the computer is moved to
+ * stopped and the exception is rethrown so the caller can surface a clean error.
+ * The computer is never marked started unless the wait returns RUNNING.
+ *
+ * @param stdClass $computer The guacamole_computers record.
+ * @param callable $statusprovider Callback returning the current GCP status string.
+ * @param int|null $timeoutsecs Maximum seconds to wait, or null for the default timeout.
+ * @param int|null $intervalsecs Seconds between polls, or null for the default interval.
+ * @param callable|null $sleeper Optional sleeper used by tests; defaults to sleep().
+ * @param callable|null $clock Optional clock returning a Unix timestamp; defaults to time().
+ * @return stdClass Computer record in the started state.
+ * @throws moodle_exception If RUNNING is not confirmed.
+ */
+function guacamole_confirm_computer_running(
+    stdClass $computer,
+    callable $statusprovider,
+    ?int $timeoutsecs = null,
+    ?int $intervalsecs = null,
+    ?callable $sleeper = null,
+    ?callable $clock = null
+): stdClass {
+    try {
+        guacamole_wait_for_instance_running(
+            $statusprovider,
+            $timeoutsecs,
+            $intervalsecs,
+            $sleeper,
+            $clock
+        );
+    } catch (Throwable $e) {
+        guacamole_mark_computer_start_failed($computer);
+        throw $e;
+    }
+
+    return guacamole_mark_computer_started($computer);
+}
+
+/**
+ * Removes duplicate guacamole_computers rows that share the same userid and imageid.
+ *
+ * Keeps one row per pair: preferred states first, then the most recently started,
+ * then the highest id. Used by upgrade before ensuring the unique key exists.
+ *
+ * @return int Number of deleted rows.
+ */
+function guacamole_deduplicate_computer_records(): int {
+    global $DB;
+
+    $duplicates = $DB->get_records_sql(
+        "SELECT MIN(id) AS id, userid, imageid
+           FROM {guacamole_computers}
+       GROUP BY userid, imageid
+         HAVING COUNT(1) > 1"
+    );
+
+    $removed = 0;
+    $rank = [
+        'started' => 1,
+        'loading' => 2,
+        'creating' => 3,
+        'shutdown' => 4,
+        'stopped' => 5,
+        'deleting' => 6,
+    ];
+
+    foreach ($duplicates as $duplicate) {
+        $rows = $DB->get_records(
+            'guacamole_computers',
+            ['userid' => $duplicate->userid, 'imageid' => $duplicate->imageid]
+        );
+        $keep = null;
+        foreach ($rows as $row) {
+            if ($keep === null) {
+                $keep = $row;
+                continue;
+            }
+            $keeprank = $rank[$keep->state] ?? 99;
+            $rowrank = $rank[$row->state] ?? 99;
+            if ($rowrank < $keeprank) {
+                $keep = $row;
+                continue;
+            }
+            if ($rowrank > $keeprank) {
+                continue;
+            }
+            if ((int) $row->timelaststart > (int) $keep->timelaststart) {
+                $keep = $row;
+                continue;
+            }
+            if (
+                (int) $row->timelaststart === (int) $keep->timelaststart
+                    && (int) $row->id > (int) $keep->id
+            ) {
+                $keep = $row;
+            }
+        }
+
+        foreach ($rows as $row) {
+            if ((int) $row->id !== (int) $keep->id) {
+                $DB->delete_records('guacamole_computers', ['id' => $row->id]);
+                $removed++;
+            }
+        }
+    }
+
+    return $removed;
+}
 
 /**
  * Creates or updates a calendar event linked to the guacamole activity.

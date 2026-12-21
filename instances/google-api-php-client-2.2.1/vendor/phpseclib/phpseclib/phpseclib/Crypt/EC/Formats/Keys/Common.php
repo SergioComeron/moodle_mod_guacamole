@@ -14,11 +14,14 @@
 namespace phpseclib3\Crypt\EC\Formats\Keys;
 
 use phpseclib3\Common\Functions\Strings;
+use phpseclib3\Crypt\EC;
 use phpseclib3\Crypt\EC\BaseCurves\Base as BaseCurve;
 use phpseclib3\Crypt\EC\BaseCurves\Binary as BinaryCurve;
 use phpseclib3\Crypt\EC\BaseCurves\Montgomery;
 use phpseclib3\Crypt\EC\BaseCurves\Prime as PrimeCurve;
 use phpseclib3\Crypt\EC\BaseCurves\TwistedEdwards as TwistedEdwardsCurve;
+use phpseclib3\Crypt\EC\Curves\Curve25519;
+use phpseclib3\Exception\BadConfigurationException;
 use phpseclib3\Exception\UnsupportedCurveException;
 use phpseclib3\File\ASN1;
 use phpseclib3\File\ASN1\Maps;
@@ -220,6 +223,10 @@ trait Common
             $data = $params['specifiedCurve'];
             switch ($data['fieldID']['fieldType']) {
                 case 'prime-field':
+                    if (!isset($data['fieldID']['parameters']) || !$data['fieldID']['parameters'] instanceof BigInteger) {
+                        throw new \RuntimeException('The prime of a prime-field curve must be an integer');
+                    }
+                    self::checkCurveSize($data['fieldID']['parameters']->getLength(), $data['order']);
                     $curve = new PrimeCurve();
                     $curve->setModulo($data['fieldID']['parameters']);
                     $curve->setCoefficients(
@@ -247,7 +254,9 @@ trait Common
                             $modulo[] = (int) $temp['k1']->toString();
                     }
                     $modulo[] = 0;
+                    // BinaryField rejects degrees larger than 571 so this is only needed for the order
                     $curve->setModulo(...$modulo);
+                    self::checkCurveSize($modulo[0], $data['order']);
                     $len = ceil($modulo[0] / 8);
                     $curve->setCoefficients(
                         Strings::bin2hex($data['curve']['a']),
@@ -262,6 +271,35 @@ trait Common
             }
         }
         throw new \RuntimeException('No valid parameters are present');
+    }
+
+    /**
+     * Checks that the field and the order of a specified curve aren't excessively large
+     *
+     * Without these limits, loading a key and verifying a signature with a large enough curve can take minutes. The
+     * limits are OpenSSL's. The field can be at most 661 bits:
+     *
+     * https://github.com/openssl/openssl/blob/openssl-3.4.0/include/openssl/ec.h#L102-L104
+     * https://github.com/openssl/openssl/blob/openssl-3.4.0/crypto/ec/ec_asn1.c#L668-L672
+     *
+     * The order can be at most one bit longer than the field. Per Hasse's theorem, a curve over a field of size q has
+     * at most q + 1 + 2*sqrt(q) points, which is less than 2*q for q > 5, and the order of the base point divides the
+     * number of points, so a longer order can't be valid:
+     *
+     * https://en.wikipedia.org/wiki/Hasse%27s_theorem_on_elliptic_curves
+     * https://github.com/openssl/openssl/blob/openssl-3.4.0/crypto/ec/ec_asn1.c#L737-L740
+     *
+     * @param int $fieldBits
+     * @param BigInteger $order
+     */
+    private static function checkCurveSize($fieldBits, BigInteger $order)
+    {
+        if ($fieldBits > 661) {
+            throw new \RuntimeException('Fields larger than 661 bits are not supported');
+        }
+        if ($order->getLength() > $fieldBits + 1) {
+            throw new \RuntimeException('The order cannot be more than one bit longer than the field');
+        }
     }
 
     /**
@@ -282,6 +320,9 @@ trait Common
             // first step of point deciding as discussed at the following URL's:
             // https://tools.ietf.org/html/rfc8032#section-5.1.3
             // https://tools.ietf.org/html/rfc8032#section-5.2.3
+            if ($str === '') {
+                throw new \UnexpectedValueException('The point is empty');
+            }
             $y = $str;
             $y = strrev($y);
             $sign = (bool) (ord($y[0]) & 0x80);
@@ -450,7 +491,7 @@ trait Common
              * ecdpVer3:
              *   - base point is generated verifiably at random but curve is not. curve.seed is present
              */
-            // other (optional) parameters can be calculated using the methods discused at
+            // other (optional) parameters can be calculated using the methods discussed at
             // https://crypto.stackexchange.com/q/28947/4520
             $data = [
                 'version' => 'ecdpVer1',
@@ -528,10 +569,58 @@ trait Common
         throw new UnsupportedCurveException('Curve cannot be serialized');
     }
 
+    private static function deriveMontgomeryPublicKey(array $components)
+    {
+        $curve = $components['curve'];
+        $dA = $components['dA'];
+        $forcedEngine = EC::getForcedEngine();
+
+        $useLibsodium = !isset($forcedEngine) && $curve instanceof Curve25519 && function_exists('sodium_crypto_box_publickey_from_secretkey');
+        if ($forcedEngine === 'libsodium') {
+            $useLibsodium = true;
+            if (!$curve instanceof Curve25519) {
+                throw new \RuntimeException('Engine libsodium is forced but is not supported for Curve448');
+            }
+            if (!function_exists('sodium_crypto_box_publickey_from_secretkey')) {
+                throw new BadConfigurationException('Engine libsodium is forced but not available');
+            }
+        }
+
+        if ($useLibsodium) {
+            //$r = pack('H*', '0900000000000000000000000000000000000000000000000000000000000000');
+            //$QA = sodium_crypto_scalarmult($dA->toBytes(), $r);
+            $QA = sodium_crypto_box_publickey_from_secretkey(str_pad($dA->toBytes(), 32, chr(0), STR_PAD_LEFT));
+            return [$components['curve']->convertInteger(new BigInteger(strrev($QA), 256))];
+        }
+
+        $useOpenSSL = !isset($forcedEngine) && function_exists('openssl_pkey_get_private');
+        if ($forcedEngine == 'OpenSSL') {
+            $useOpenSSL = true;
+            if (!function_exists('openssl_pkey_get_private')) {
+                throw new BadConfigurationException('Engine OpenSSL is forced but is not available');
+            }
+        }
+
+        if ($useOpenSSL) {
+            $pem = PKCS8::savePrivateKey($dA, $curve, []);
+            $res = openssl_pkey_get_private($pem);
+            if ($res !== false && ($details = openssl_pkey_get_details($res)) !== false) {
+                $index = $curve instanceof Curve25519 ? 'x25519' : 'x448';
+                return isset($details[$index]['pub_key']) ?
+                    [$curve->convertInteger(new BigInteger(strrev($details[$index]['pub_key']), 256))] :
+                    PKCS8::load($details['key'])['QA'];
+            } elseif ($forcedEngine == 'OpenSSL') {
+                throw new BadConfigurationException('Engine OpenSSL is forced but was unable to derive the public key because of ' . openssl_error_string());
+            }
+        }
+
+        return [$components['curve']->multiplyPoint($components['curve']->getBasePoint(), $components['dA'])[0]];
+    }
+
     /**
      * Use Specified Curve
      *
-     * A specified curve has all the coefficients, the base points, etc, explicitely included.
+     * A specified curve has all the coefficients, the base points, etc, explicitly included.
      * A specified curve is a more verbose way of representing a curve
      */
     public static function useSpecifiedCurve()

@@ -487,7 +487,7 @@ function obtenerlaboratorios() {
 }
 
 /**
- * Returns the number of computers in active states (started, loading, shutdown) for an image.
+ * Returns the number of computers in active states (started, loading, creating, shutdown) for an image.
  *
  * @param int $image The guacamole_images record ID.
  * @return int Count of active computers.
@@ -496,8 +496,8 @@ function getcomputersused($image) {
     global $DB;
     return (int) $DB->count_records_select(
         'guacamole_computers',
-        'imageid = ? AND state IN (?,?,?)',
-        [$image, 'started', 'loading', 'shutdown']
+        'imageid = ? AND state IN (?,?,?,?)',
+        [$image, 'started', 'loading', 'creating', 'shutdown']
     );
 }
 

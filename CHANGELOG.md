@@ -1,5 +1,16 @@
 # Changelog
 
+## [v1.11] - 2026-12-21
+
+### Correcciones
+- fix race condition between existDisk() and createInstance() in instances/load.php with creating state claim and upgrade deduplication of (imageid, userid) (#22, PR #48)
+- verify GCP instance RUNNING state with retries and timeout before marking VMs as started (#9, PR #49)
+- security: update vendored phpseclib/phpseclib from 3.0.56 to 3.0.60 (fixes CVE-2026-84308 / GHSA-q97c-8qh3-fpc6) and paragonie/constant_time_encoding from v3.1.3 to v3.1.5 (PR #50)
+
+### Otros cambios
+- move view.php inline JavaScript to the mod_guacamole/view AMD module (#24, PR #47)
+
+
 ## [v1.10] - 2026-12-21
 
 ### Correcciones

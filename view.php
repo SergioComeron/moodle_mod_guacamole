@@ -95,10 +95,11 @@ if ($computerstarted != null) {
         echo "<p><b>" . get_string('datetodelete', 'guacamole') . "</b>: " . $datep->format($datetimeformat) . "</p>";
         echo "<p><b>" . get_string('imagename', 'guacamole') . "</b>: " . $computerstarted->cloudimage . "</p>";
         echo "<p><b>" . get_string('state', 'guacamole') . "</b>: " . $computerstarted->state . "</p>";
-        echo "<button type=\"button\" class=\"btn btn-primary button\">" . get_string('openvirtualmachine', 'guacamole') . "</button>";
         $guacamolecomputer = $computerstarted;
         $imageid = $guacamolecomputer->imageid;
         $url = './instances/start.php?img=' . $imageid . '&usr=' . $userid . '&id=' . $id . '&gu=' . $guacamole->id . '&comp=' . $guacamolecomputer->id;
+        echo "<button type=\"button\" class=\"btn btn-primary button\" data-url=\"" . s($url) . "\">";
+        echo get_string('openvirtualmachine', 'guacamole') . "</button>";
         echo "</div>";
     } else {
         // La máquina se está borrando
@@ -112,8 +113,9 @@ if ($computerstarted != null) {
         if ($guacamolecomputer == null) {
             // NO hay ninguna creada
             if ($guacamoleimage->active == 1) {
-                echo "<button type=\"button\" class=\"btn btn-primary button\">" . get_string('createandstart', 'guacamole') . "</button>";
                 $url = './instances/start.php?img=' . $imageid . '&usr=' . $userid . '&id=' . $id . '&gu=' . $guacamole->id . '&comp=0';
+                echo "<button type=\"button\" class=\"btn btn-primary button\" data-url=\"" . s($url) . "\">";
+                echo get_string('createandstart', 'guacamole') . "</button>";
             } else {
                 echo "<div class=\"alert alert-danger\" role=\"alert\">";
                 echo get_string('machinedesactivated', 'guacamole');
@@ -140,8 +142,9 @@ if ($computerstarted != null) {
                         echo "<p><b>" . get_string('imagename', 'guacamole') . "</b>: " . $guacamolecomputer->cloudimage . "</p>";
                         echo "<p><b>" . get_string('state', 'guacamole') . "</b>: " . $guacamolecomputer->state . "</p>";
 
-                        echo "<button type=\"button\" class=\"btn btn-primary button\">" . get_string('start', 'guacamole') . "</button>";
                         $url = './instances/start.php?img=' . $imageid . '&usr=' . $userid . '&id=' . $id . '&gu=' . $guacamole->id . '&comp=' . $guacamolecomputer->id;
+                        echo "<button type=\"button\" class=\"btn btn-primary button\" data-url=\"" . s($url) . "\">";
+                        echo get_string('start', 'guacamole') . "</button>";
                         echo "</div>";
                     } else {
                         // las cloudimage son distintas
@@ -161,8 +164,9 @@ if ($computerstarted != null) {
                         echo "<p><b>" . get_string('imagename', 'guacamole') . "</b>: " . $guacamolecomputer->cloudimage . "</p>";
                         echo "<p><b>" . get_string('state', 'guacamole') . "</b>: " . $guacamolecomputer->state . "</p>";
 
-                        echo "<button type=\"button\" class=\"btn btn-primary button\">" . get_string('start', 'guacamole') . "</button>";
                         $url = './instances/start.php?img=' . $imageid . '&usr=' . $userid . '&id=' . $id . '&gu=' . $guacamole->id . '&comp=' . $guacamolecomputer->id;
+                        echo "<button type=\"button\" class=\"btn btn-primary button\" data-url=\"" . s($url) . "\">";
+                        echo get_string('start', 'guacamole') . "</button>";
                         echo "</div>";
 
                         echo "<br><br>";
@@ -174,8 +178,9 @@ if ($computerstarted != null) {
                         echo "<p class\"mb-0\">" . get_string('youcandeleteifyouwish', 'guacamole') . "</p>";
                         echo "</div>";
 
-                        echo "<button type=\"button\" class=\"btn btn-primary button2\">" . get_string('createnewdeleting', 'guacamole') . "</button>";
                         $urlant = './instances/start.php?img=' . $imageid . '&usr=' . $userid . '&id=' . $id . '&gu=' . $guacamole->id . '&comp=0';
+                        echo "<button type=\"button\" class=\"btn btn-primary button2\" data-url=\"" . s($urlant) . "\">";
+                        echo get_string('createnewdeleting', 'guacamole') . "</button>";
                         echo "</div>";
                     }
                 } else {
@@ -202,23 +207,13 @@ echo "<br>";
 echo "<h2>" . get_string('help', 'moodle') . "</h2>";
 echo $CFG->guacamole_help;
 
-$alerthtml = '<div class="alert alert-danger" role="alert">' . get_string('openinnewtab', 'guacamole');
-$alerthtml .= '<button type="button" class="close" data-dismiss="alert" aria-label="Close">';
-$alerthtml .= '<span aria-hidden="true">&times;</span></button></div>' . $CFG->guacamole_help;
-echo '<script>';
-echo 'var alertHtml=' . json_encode($alerthtml) . ';';
-echo 'document.querySelectorAll(".button").forEach(function(btn){';
-echo '  btn.addEventListener("click",function(){';
-echo '    document.getElementById("region-main").innerHTML=alertHtml;';
-echo '    window.open(' . json_encode($url) . ',"_blank");';
-echo '  });';
-echo '});';
-echo 'document.querySelectorAll(".button2").forEach(function(btn){';
-echo '  btn.addEventListener("click",function(){';
-echo '    document.getElementById("region-main").innerHTML=alertHtml;';
-echo '    window.open(' . json_encode($urlant) . ',"_blank");';
-echo '  });';
-echo '});';
-echo '</script>';
+if (!empty($url) || !empty($urlant)) {
+    echo '<div id="guacamole-view-open-notice" class="d-none">';
+    echo '<div class="alert alert-danger" role="alert">' . get_string('openinnewtab', 'guacamole');
+    echo '<button type="button" class="close" data-dismiss="alert" aria-label="Close">';
+    echo '<span aria-hidden="true">&times;</span></button></div>' . $CFG->guacamole_help;
+    echo '</div>';
+    $PAGE->requires->js_call_amd('mod_guacamole/view', 'init');
+}
 
 echo $OUTPUT->footer();

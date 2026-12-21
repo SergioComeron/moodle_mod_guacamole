@@ -24,6 +24,7 @@
 
 require_once(dirname(dirname(dirname(dirname(__FILE__)))) . '/config.php');
 require_once(dirname(dirname(__FILE__)) . '/lib.php');
+require_once(dirname(dirname(__FILE__)) . '/locallib.php');
 
 global $CFG, $DB;
 require_once($CFG->dirroot . '/mod/guacamole/instances/lib.php');
@@ -48,6 +49,10 @@ $PAGE->set_url('/mod/guacamole/start.php');
 // createInstance() blocks waiting for GCP disk+VM operations (can take minutes).
 set_time_limit(0);
 
+$claimedcomputer = null;
+$user = null;
+$image = null;
+
 try {
     $user      = $DB->get_record('user', ['id' => $userid]);
     $guacamole = $DB->get_record('guacamole', ['id' => $gu]);
@@ -69,23 +74,25 @@ try {
         $computername      = $guacamolecomputer->cloudimage . '-' . $image->id . '-' . $user->id;
     }
 
-    $oldstate = null;
-    if (existDisk($computername) == false) {
-        $oldstate     = 'stopped';
-        $timecreated  = time();
+    if ($guacamolecomputer && $guacamolecomputer->state === 'creating' && !guacamole_creating_is_stale($guacamolecomputer)) {
+        guacamole_emit_creation_inprogress();
+        exit;
+    }
 
-        $guacamolecomputer                    = new stdClass();
-        $guacamolecomputer->imageid           = $image->id;
-        $guacamolecomputer->userid            = $user->id;
-        $guacamolecomputer->cloudimage        = $image->cloudimage;
-        $guacamolecomputer->state             = 'loading';
-        $guacamolecomputer->timecreated       = $timecreated;
-        $guacamolecomputer->timelaststart     = $timecreated;
-        $guacamolecomputer->minutestoshutdown = $guacamole->minutestoshutdown;
-        $guacamolecomputer->daystodelete      = $guacamole->daystodelete;
-        $guacamolecomputer->timetodelete      = $timecreated + ($guacamole->daystodelete * 60 * 60 * 24);
-        $guacamolecomputer->root              = $CFG->wwwroot;
-        $DB->insert_record('guacamole_computers', $guacamolecomputer);
+    $oldstate = null;
+    $diskexists = existDisk($computername);
+    if ($diskexists == false) {
+        // Claim the unique (imageid, userid) row BEFORE calling GCP so a concurrent
+        // duplicate request cannot create the same instance.
+        $claim = guacamole_claim_computer_creation($image, $user, $guacamole);
+        if (!empty($claim->inprogress) || empty($claim->claimed)) {
+            guacamole_emit_creation_inprogress();
+            exit;
+        }
+
+        $claimedcomputer = $claim->record;
+        $oldstate        = 'stopped';
+        $timecreated     = time();
 
         createInstance($image->id, $user->id);
         $computername  = strtolower($computername);
@@ -96,9 +103,9 @@ try {
         }
         darPermiso($guaidconnection, $user->username);
 
-        $guacamolecomputer                  = $DB->get_record('guacamole_computers', ['imageid' => $image->id, 'userid' => $user->id]);
-        $guacamolecomputer->guaidconnection = $guaidconnection;
-        $DB->update_record('guacamole_computers', $guacamolecomputer);
+        $guacamolecomputer = guacamole_finish_computer_creation($claimedcomputer, $guaidconnection);
+        $guacamolecomputer->timecreated = $claimedcomputer->timecreated ?: $timecreated;
+        $claimedcomputer = null;
     } else {
         $timestarted   = time();
         $computername  = strtolower($computername);
@@ -106,23 +113,26 @@ try {
 
         if (!$guacamolecomputer) {
             // Disk exists in GCP but DB record is missing — recreate it.
-            $guacamolecomputer                    = new stdClass();
-            $guacamolecomputer->imageid           = $image->id;
-            $guacamolecomputer->userid            = $user->id;
-            $guacamolecomputer->cloudimage        = $image->cloudimage;
-            $guacamolecomputer->state             = 'stopped';
-            $guacamolecomputer->timecreated       = $timestarted;
-            $guacamolecomputer->timelaststart     = $timestarted;
-            $guacamolecomputer->minutestoshutdown = $guacamole->minutestoshutdown;
-            $guacamolecomputer->daystodelete      = $guacamole->daystodelete;
-            $guacamolecomputer->timetodelete      = $timestarted + ($guacamole->daystodelete * 60 * 60 * 24);
-            $guacamolecomputer->root              = $CFG->wwwroot;
-            $guacamolecomputer->guaidconnection   = '';
-            $DB->insert_record('guacamole_computers', $guacamolecomputer);
-            $guacamolecomputer = $DB->get_record('guacamole_computers', ['imageid' => $image->id, 'userid' => $user->id]);
+            $guacamolecomputer = guacamole_new_computer_record($image, $user, $guacamole, 'stopped', $timestarted);
+            try {
+                $guacamolecomputer->id = $DB->insert_record('guacamole_computers', $guacamolecomputer);
+            } catch (dml_exception $e) {
+                $guacamolecomputer = $DB->get_record('guacamole_computers', ['imageid' => $image->id, 'userid' => $user->id]);
+                if (!$guacamolecomputer) {
+                    throw $e;
+                }
+                if ($guacamolecomputer->state === 'creating' && !guacamole_creating_is_stale($guacamolecomputer)) {
+                    guacamole_emit_creation_inprogress();
+                    exit;
+                }
+            }
         }
 
         $oldstate = $guacamolecomputer->state;
+        if ($oldstate === 'creating' && !guacamole_creating_is_stale($guacamolecomputer)) {
+            guacamole_emit_creation_inprogress();
+            exit;
+        }
         if (!empty($guacamolecomputer->guaidconnection)) {
             $guaidconnection = $guacamolecomputer->guaidconnection;
         } else {
@@ -165,12 +175,32 @@ try {
     $str      = $guaidconnection . "\0" . $type . "\0" . $database;
     $urlg     = $CFG->guacamole_domain . '/guacamole/#/client/' . base64_encode($str);
 
-    if ($oldstate !== 'started') {
+    $needstart = ($oldstate !== 'started');
+    if ($oldstate === 'started') {
+        // WaitSecs is 0 for an already-started VM, so start.php redirects without
+        // polling status.php. Re-check GCP here so a stale DB started flag cannot
+        // skip verification.
+        $needstart = (getInstanceStatus($computername) !== 'RUNNING');
+        if ($needstart) {
+            $guacamolecomputer->state = 'loading';
+            $DB->update_record('guacamole_computers', $guacamolecomputer);
+            $waitsecs = (int) ($CFG->guacamole_seconds_wait / 2);
+        }
+    }
+
+    if ($needstart) {
         if ($instanceexists) {
             startinstance($computername);
         } else {
             // Disk exists but VM was deleted from GCP (e.g. manual deletion from console).
             // Recreate the VM from the existing disk and refresh the Guacamole connection.
+            $claim = guacamole_claim_computer_creation($image, $user, $guacamole);
+            if (!empty($claim->inprogress) || empty($claim->claimed)) {
+                guacamole_emit_creation_inprogress();
+                exit;
+            }
+            $claimedcomputer = $claim->record;
+
             if (!empty($guaidconnection)) {
                 eliminarConexion($guaidconnection);
             }
@@ -180,13 +210,21 @@ try {
                 $guaidconnection = obtenerIdInstanciaGuacamole($computername);
             }
             darPermiso($guaidconnection, $user->username);
-            $gcrecord = $DB->get_record('guacamole_computers', ['imageid' => $image->id, 'userid' => $user->id]);
-            $gcrecord->guaidconnection = $guaidconnection;
-            $DB->update_record('guacamole_computers', $gcrecord);
+            $guacamolecomputer = guacamole_finish_computer_creation($claimedcomputer, $guaidconnection);
+            $claimedcomputer = null;
             $str  = $guaidconnection . "\0" . $type . "\0" . $database;
             $urlg = $CFG->guacamole_domain . '/guacamole/#/client/' . base64_encode($str);
         }
     }
+
+    // Confirm GCP RUNNING before reporting success. waitSecs remains the separate
+    // Guacamole/guest-OS readiness delay applied by start.php after RUNNING.
+    guacamole_confirm_computer_running(
+        $guacamolecomputer,
+        static function () use ($computername) {
+            return getInstanceStatus($computername);
+        }
+    );
 
     $varr             = [];
     $varr['urlG']     = $urlg;
@@ -194,6 +232,21 @@ try {
     $varr['waitSecs'] = $waitsecs;
     echo json_encode($varr);
 } catch (Throwable $e) {
+    if ($claimedcomputer) {
+        $diskexists = false;
+        try {
+            $failname = '';
+            if (!empty($image) && !empty($user)) {
+                $failname = strtolower($image->cloudimage . '-' . $image->id . '-' . $user->id);
+                $diskexists = existDisk($failname);
+            }
+        } catch (Throwable $diskcheckerror) {
+            $diskexists = false;
+        }
+        guacamole_abort_computer_creation($claimedcomputer, $diskexists);
+    } else if (!empty($guacamolecomputer) && !empty($guacamolecomputer->id)) {
+        guacamole_mark_computer_start_failed($guacamolecomputer);
+    }
     http_response_code(200);
     echo json_encode(['error' => get_class($e) . ': ' . $e->getMessage()]);
 }

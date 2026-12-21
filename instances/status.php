@@ -24,6 +24,7 @@
 
 require_once(dirname(dirname(dirname(dirname(__FILE__)))) . '/config.php');
 require_once(dirname(dirname(__FILE__)) . '/lib.php');
+require_once(dirname(dirname(__FILE__)) . '/locallib.php');
 
 global $CFG, $DB, $USER;
 require_once($CFG->dirroot . '/mod/guacamole/instances/lib.php');
@@ -46,7 +47,22 @@ $image   = $DB->get_record('guacamole_images', ['id' => $imageid]);
 $user    = $DB->get_record('user', ['id' => $userid]);
 
 $computername = strtolower($image->cloudimage . '-' . $image->id . '-' . $user->id);
-$gcpstatus    = getinstancestatus($computername);
+$guacamolecomputer = $DB->get_record('guacamole_computers', ['imageid' => $imageid, 'userid' => $userid]);
+
+try {
+    $gcpstatus = getinstancestatus($computername);
+} catch (Throwable $e) {
+    if ($guacamolecomputer) {
+        guacamole_mark_computer_start_failed($guacamolecomputer);
+    }
+    echo json_encode([
+        'ready' => false,
+        'error' => $e->getMessage(),
+        'status' => 'error',
+        'message' => get_string('guacamoleautherror', 'mod_guacamole'),
+    ]);
+    exit;
+}
 
 $messages = [
     'STAGING'    => get_string('vm_staging', 'guacamole'),
@@ -58,12 +74,20 @@ $messages = [
 $message = $messages[$gcpstatus] ?? get_string('vm_preparing', 'guacamole');
 
 if ($gcpstatus === 'RUNNING') {
-    $guacamolecomputer = $DB->get_record('guacamole_computers', ['imageid' => $imageid, 'userid' => $userid]);
     if ($guacamolecomputer && $guacamolecomputer->state !== 'started') {
-        $guacamolecomputer->state = 'started';
-        $DB->update_record('guacamole_computers', $guacamolecomputer);
+        guacamole_mark_computer_started($guacamolecomputer);
     }
     echo json_encode(['ready' => true, 'message' => get_string('vm_ready', 'guacamole')]);
+} else if (guacamole_gcp_status_is_terminal($gcpstatus)) {
+    if ($guacamolecomputer) {
+        guacamole_mark_computer_start_failed($guacamolecomputer);
+    }
+    echo json_encode([
+        'ready' => false,
+        'error' => get_string('vm_startfailed', 'guacamole', $gcpstatus),
+        'status' => $gcpstatus,
+        'message' => get_string('vm_startfailed', 'guacamole', $gcpstatus),
+    ]);
 } else {
     echo json_encode(['ready' => false, 'status' => $gcpstatus, 'message' => $message]);
 }

@@ -44,7 +44,7 @@ class Montgomery extends Base
     protected $factory;
 
     /**
-     * Cofficient for x
+     * Coefficient for x
      *
      * @var object
      */
@@ -223,6 +223,9 @@ class Montgomery extends Base
         $p2 = $this->convertToInternal($p);
         $x = $p[0];
 
+        $r = $this->randomInteger();
+        $p2 = [$p2[0]->multiply($r), $p2[1]->multiply($r)];
+
         $b = $d->toBits();
         $b = str_pad($b, 256, '0', STR_PAD_LEFT);
         for ($i = 0; $i < strlen($b); $i++) {
@@ -235,6 +238,19 @@ class Montgomery extends Base
         }
 
         return $alreadyInternal ? $p1 : $this->convertToAffine($p1);
+    }
+
+    /**
+     * Multiply and Add Points
+     *
+     * The Montgomery ladder only uses the x-coordinate and, without the y-coordinate, arbitrary points can't be added
+     * together. Montgomery curves are only used for key agreement (eg. X25519 and X448), which doesn't need this.
+     *
+     * @throws \BadMethodCallException anytime it's called
+     */
+    public function multiplyAddPoints(array $points, array $scalars)
+    {
+        throw new \BadMethodCallException('Montgomery curves do not support the addition of arbitrary points');
     }
 
     /**
@@ -274,6 +290,9 @@ class Montgomery extends Base
             return $p;
         }
         list($x, $z) = $p;
+        if ($z->equals($this->zero)) {
+            return [clone $this->zero];
+        }
         return [$x->divide($z)];
     }
 }

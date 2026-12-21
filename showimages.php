@@ -64,6 +64,7 @@ $datefmt = get_string('strftimedatetimeshort', 'langconfig');
 $statebadge = [
     'started'  => 'badge badge-success',
     'loading'  => 'badge badge-warning',
+    'creating' => 'badge badge-warning',
     'stopped'  => 'badge badge-secondary',
     'deleting' => 'badge badge-danger',
     'shutdown' => 'badge badge-info',

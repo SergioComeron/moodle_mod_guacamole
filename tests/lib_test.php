@@ -103,7 +103,7 @@ final class lib_test extends \advanced_testcase {
     }
 
     /**
-     * Test getComputersUsed counts only started/loading/shutdown states.
+     * Test getComputersUsed counts only started/loading/creating/shutdown states.
      */
     public function test_get_computers_used_counts_active_states(): void {
         global $DB;
@@ -126,15 +126,15 @@ final class lib_test extends \advanced_testcase {
         ];
 
         // Insert one computer per state.
-        foreach (['started', 'loading', 'shutdown', 'stopped'] as $state) {
+        foreach (['started', 'loading', 'creating', 'shutdown', 'stopped'] as $state) {
             $record = (object) array_merge($base, ['state' => $state]);
             // Use different userids to bypass the unique key (imageid, userid).
             $record->userid = $this->getDataGenerator()->create_user()->id;
             $DB->insert_record('guacamole_computers', $record);
         }
 
-        // Started + loading + shutdown = 3; stopped should not count.
-        $this->assertEquals(3, getComputersUsed($this->image->id));
+        // Started + loading + creating + shutdown = 4; stopped should not count.
+        $this->assertEquals(4, getComputersUsed($this->image->id));
     }
 
     /**
