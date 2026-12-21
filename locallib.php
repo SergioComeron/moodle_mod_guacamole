@@ -30,6 +30,12 @@ defined('MOODLE_INTERNAL') || die();
 /** Seconds after which a 'creating' computer record is treated as abandoned. */
 define('GUACAMOLE_CREATING_STALE_SECS', 1800);
 
+/** Maximum seconds to wait for a GCP instance to reach RUNNING after start/create. */
+define('GUACAMOLE_RUNNING_TIMEOUT_SECS', 180);
+
+/** Seconds between GCP instance status polls while waiting for RUNNING. */
+define('GUACAMOLE_RUNNING_POLL_SECS', 3);
+
 /**
  * Builds a guacamole_computers record for a user and image.
  *
@@ -217,6 +223,177 @@ function guacamole_abort_computer_creation(stdClass $computer, bool $diskexists)
     }
 
     $DB->delete_records('guacamole_computers', ['id' => $current->id]);
+}
+
+/**
+ * Returns whether a GCP instance status is a terminal non-running state.
+ *
+ * STOPPING and SUSPENDING mean the VM is leaving (or never entering) RUNNING.
+ * STOPPED, TERMINATED and SUSPENDED are treated as terminal once observed:
+ * after a completed start/create operation they indicate the VM is not coming up.
+ *
+ * @param string $status GCP instance status string.
+ * @return bool
+ */
+function guacamole_gcp_status_is_terminal(string $status): bool {
+    return in_array($status, ['TERMINATED', 'STOPPED', 'STOPPING', 'SUSPENDED', 'SUSPENDING'], true);
+}
+
+/**
+ * Polls a GCP status provider until the instance is RUNNING.
+ *
+ * Retries while the instance is still starting (PROVISIONING, STAGING, REPAIRING
+ * or not yet visible). Fails immediately on a terminal non-running state or when
+ * the status provider throws. Does not change the computer database state.
+ *
+ * The Guacamole readiness delay ($CFG->guacamole_seconds_wait / waitSecs) is
+ * independent of this poll: callers should wait for RUNNING first, then apply
+ * that delay so the guest OS and Guacamole can finish booting.
+ *
+ * @param callable $statusprovider Callback returning the current GCP status string.
+ * @param int|null $timeoutsecs Maximum seconds to wait, or null for the default timeout.
+ * @param int|null $intervalsecs Seconds between polls, or null for the default interval.
+ * @param callable|null $sleeper Optional sleeper used by tests; defaults to sleep().
+ * @param callable|null $clock Optional clock returning a Unix timestamp; defaults to time().
+ * @return string Always RUNNING on success.
+ * @throws moodle_exception If the instance reaches a terminal state, the API fails, or the wait times out.
+ */
+function guacamole_wait_for_instance_running(
+    callable $statusprovider,
+    ?int $timeoutsecs = null,
+    ?int $intervalsecs = null,
+    ?callable $sleeper = null,
+    ?callable $clock = null
+): string {
+    $timeoutsecs = $timeoutsecs ?? GUACAMOLE_RUNNING_TIMEOUT_SECS;
+    $intervalsecs = $intervalsecs ?? GUACAMOLE_RUNNING_POLL_SECS;
+    $sleeper = $sleeper ?? static function (int $seconds): void {
+        if ($seconds > 0) {
+            sleep($seconds);
+        }
+    };
+    $clock = $clock ?? static function (): int {
+        return time();
+    };
+
+    $deadline = $clock() + max(0, $timeoutsecs);
+    $laststatus = '';
+
+    while (true) {
+        try {
+            $laststatus = (string) $statusprovider();
+        } catch (Throwable $e) {
+            throw new moodle_exception('gcperror', 'mod_guacamole', '', $e->getMessage());
+        }
+
+        if ($laststatus === 'RUNNING') {
+            return 'RUNNING';
+        }
+
+        if (guacamole_gcp_status_is_terminal($laststatus)) {
+            throw new moodle_exception('vm_startfailed', 'mod_guacamole', '', $laststatus);
+        }
+
+        $now = $clock();
+        if ($now >= $deadline) {
+            throw new moodle_exception(
+                'vm_starttimeout',
+                'mod_guacamole',
+                '',
+                $laststatus !== '' ? $laststatus : 'UNKNOWN'
+            );
+        }
+
+        $sleeper(min($intervalsecs, max(0, $deadline - $now)));
+    }
+}
+
+/**
+ * Marks a computer as started after GCP has confirmed RUNNING.
+ *
+ * @param stdClass $computer The guacamole_computers record.
+ * @return stdClass Updated computer record.
+ */
+function guacamole_mark_computer_started(stdClass $computer): stdClass {
+    global $DB;
+
+    $current = $DB->get_record('guacamole_computers', ['id' => $computer->id], '*', MUST_EXIST);
+    if ($current->state !== 'started') {
+        $current->state = 'started';
+        $DB->update_record('guacamole_computers', $current);
+    }
+
+    $computer->state = 'started';
+    return $current;
+}
+
+/**
+ * Moves a computer to stopped after a failed start or GCP verification.
+ *
+ * Leaves deleting/shutdown rows unchanged. Used when the instance never reaches
+ * RUNNING, enters a terminal GCP state, or the Compute API returns an error.
+ *
+ * @param stdClass $computer The guacamole_computers record.
+ * @return stdClass|null Updated record, or null if the row no longer exists.
+ */
+function guacamole_mark_computer_start_failed(stdClass $computer): ?stdClass {
+    global $DB;
+
+    $current = $DB->get_record('guacamole_computers', ['id' => $computer->id]);
+    if (!$current) {
+        return null;
+    }
+
+    if (in_array($current->state, ['deleting', 'shutdown'], true)) {
+        return $current;
+    }
+
+    $current->state = 'stopped';
+    $current->timelaststop = time();
+    $DB->update_record('guacamole_computers', $current);
+    $computer->state = 'stopped';
+
+    return $current;
+}
+
+/**
+ * Waits until GCP reports RUNNING, then marks the computer started.
+ *
+ * On timeout, a terminal GCP state, or an API error the computer is moved to
+ * stopped and the exception is rethrown so the caller can surface a clean error.
+ * The computer is never marked started unless the wait returns RUNNING.
+ *
+ * @param stdClass $computer The guacamole_computers record.
+ * @param callable $statusprovider Callback returning the current GCP status string.
+ * @param int|null $timeoutsecs Maximum seconds to wait, or null for the default timeout.
+ * @param int|null $intervalsecs Seconds between polls, or null for the default interval.
+ * @param callable|null $sleeper Optional sleeper used by tests; defaults to sleep().
+ * @param callable|null $clock Optional clock returning a Unix timestamp; defaults to time().
+ * @return stdClass Computer record in the started state.
+ * @throws moodle_exception If RUNNING is not confirmed.
+ */
+function guacamole_confirm_computer_running(
+    stdClass $computer,
+    callable $statusprovider,
+    ?int $timeoutsecs = null,
+    ?int $intervalsecs = null,
+    ?callable $sleeper = null,
+    ?callable $clock = null
+): stdClass {
+    try {
+        guacamole_wait_for_instance_running(
+            $statusprovider,
+            $timeoutsecs,
+            $intervalsecs,
+            $sleeper,
+            $clock
+        );
+    } catch (Throwable $e) {
+        guacamole_mark_computer_start_failed($computer);
+        throw $e;
+    }
+
+    return guacamole_mark_computer_started($computer);
 }
 
 /**

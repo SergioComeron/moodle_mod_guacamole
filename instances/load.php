@@ -175,7 +175,20 @@ try {
     $str      = $guaidconnection . "\0" . $type . "\0" . $database;
     $urlg     = $CFG->guacamole_domain . '/guacamole/#/client/' . base64_encode($str);
 
-    if ($oldstate !== 'started') {
+    $needstart = ($oldstate !== 'started');
+    if ($oldstate === 'started') {
+        // WaitSecs is 0 for an already-started VM, so start.php redirects without
+        // polling status.php. Re-check GCP here so a stale DB started flag cannot
+        // skip verification.
+        $needstart = (getInstanceStatus($computername) !== 'RUNNING');
+        if ($needstart) {
+            $guacamolecomputer->state = 'loading';
+            $DB->update_record('guacamole_computers', $guacamolecomputer);
+            $waitsecs = (int) ($CFG->guacamole_seconds_wait / 2);
+        }
+    }
+
+    if ($needstart) {
         if ($instanceexists) {
             startinstance($computername);
         } else {
@@ -197,12 +210,21 @@ try {
                 $guaidconnection = obtenerIdInstanciaGuacamole($computername);
             }
             darPermiso($guaidconnection, $user->username);
-            $gcrecord = guacamole_finish_computer_creation($claimedcomputer, $guaidconnection);
+            $guacamolecomputer = guacamole_finish_computer_creation($claimedcomputer, $guaidconnection);
             $claimedcomputer = null;
             $str  = $guaidconnection . "\0" . $type . "\0" . $database;
             $urlg = $CFG->guacamole_domain . '/guacamole/#/client/' . base64_encode($str);
         }
     }
+
+    // Confirm GCP RUNNING before reporting success. waitSecs remains the separate
+    // Guacamole/guest-OS readiness delay applied by start.php after RUNNING.
+    guacamole_confirm_computer_running(
+        $guacamolecomputer,
+        static function () use ($computername) {
+            return getInstanceStatus($computername);
+        }
+    );
 
     $varr             = [];
     $varr['urlG']     = $urlg;
@@ -222,6 +244,8 @@ try {
             $diskexists = false;
         }
         guacamole_abort_computer_creation($claimedcomputer, $diskexists);
+    } else if (!empty($guacamolecomputer) && !empty($guacamolecomputer->id)) {
+        guacamole_mark_computer_start_failed($guacamolecomputer);
     }
     http_response_code(200);
     echo json_encode(['error' => get_class($e) . ': ' . $e->getMessage()]);

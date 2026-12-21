@@ -161,6 +161,7 @@ if ($stateblocked) {
     echo '  fetch(' . $statusurl . ',{method:"POST",body:statusParams})';
     echo '    .then(function(r){return r.json();})';
     echo '    .then(function(d){';
+    echo '      if(d.error){showError(d.error);return;}';
     echo '      if(d.message){setProgress(Math.min(progress+3,92),d.message);}';
     echo '      if(d.ready){';
     echo '        setProgress(92,' . json_encode($readymsg) . ');';
