@@ -293,8 +293,11 @@ function getinstancestatus($instance) {
             $instance
         );
         return $inst->getStatus();
-    } catch (Exception $e) {
-        return '';
+    } catch (Google_Service_Exception $e) {
+        if ((int) $e->getCode() === 404) {
+            return '';
+        }
+        throw $e;
     }
 }
 
@@ -317,6 +320,10 @@ function startinstance($instance) {
         foreach ($admins as $admin) {
             email_to_user($admin, $admin, "Error iniciando la instancia: " . $instance, "Exception: " . $e);
         }
+        throw $e;
+    }
+    if (waitForZoneOperationCompletion($service, $project, $zone, $response->getName()) > 0) {
+        throw new moodle_exception('gcperror', 'mod_guacamole', '', 'Error starting instance: ' . $instance);
     }
     return $response;
 }

@@ -131,5 +131,7 @@ $string['vm_ready']     = 'Validating remote desktop service…';
 $string['vm_restarting'] = 'Restarting virtual machine…';
 $string['vm_running']   = 'Connecting to virtual desktop…';
 $string['vm_staging']   = 'Starting virtual machine…';
+$string['vm_startfailed'] = 'The virtual machine failed to start (GCP status: {$a}). Please try again later or contact your administrator.';
+$string['vm_starttimeout'] = 'The virtual machine did not reach the running state in time (last GCP status: {$a}). Please try again later.';
 $string['vm_title']          = 'Starting virtual machine';
 $string['youcandeleteifyouwish'] = 'If you wish you can delete the current machine that you have created and start a new one from the new image, but keep in mind that everything that is not saved in the disk drive "Guacamole" will be lost.';
