@@ -14,8 +14,8 @@ namespace phpseclib3\Crypt\DSA;
 use phpseclib3\Crypt\Common;
 use phpseclib3\Crypt\DSA;
 use phpseclib3\Crypt\DSA\Formats\Signature\ASN1 as ASN1Signature;
-use phpseclib3\Math\BigInteger;
 use phpseclib3\Exception\BadConfigurationException;
+use phpseclib3\Math\BigInteger;
 
 /**
  * DSA Private Key
@@ -116,12 +116,12 @@ final class PrivateKey extends DSA implements Common\PrivateKey
 
         while (true) {
             $k = BigInteger::randomRange(self::$one, $this->q->subtract(self::$one));
-            $r = $this->g->powMod($k, $this->p);
+            $r = $this->g->powMod(self::padNonce($k, $this->q), $this->p);
             list(, $r) = $r->divide($this->q);
             if ($r->equals(self::$zero)) {
                 continue;
             }
-            $kinv = $k->modInverse($this->q);
+            $kinv = self::invertNonce($k, $this->q);
             $temp = $h->add($this->x->multiply($r));
             $temp = $kinv->multiply($temp);
             list(, $s) = $temp->divide($this->q);
