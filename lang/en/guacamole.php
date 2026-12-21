@@ -125,6 +125,7 @@ $string['userpass'] = 'Guacamole user pass';
 
 
 $string['vm_creating']   = 'Creating virtual machine (this may take a few minutes)…';
+$string['vm_creationinprogress'] = 'Virtual machine creation is already in progress. Please wait…';
 $string['vm_preparing'] = 'Preparing environment…';
 $string['vm_ready']     = 'Validating remote desktop service…';
 $string['vm_restarting'] = 'Restarting virtual machine…';

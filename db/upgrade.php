@@ -38,7 +38,7 @@ defined('MOODLE_INTERNAL') || die();
  * @return bool
  */
 function xmldb_guacamole_upgrade($oldversion) {
-    global $DB;
+    global $CFG, $DB;
 
     $dbman = $DB->get_manager(); // Loads ddl manager and xmldb classes.
 
@@ -101,6 +101,21 @@ function xmldb_guacamole_upgrade($oldversion) {
             $dbman->add_index($table, $index);
         }
         upgrade_mod_savepoint(true, 2024070103, 'guacamole');
+    }
+
+    if ($oldversion < 2026122101) {
+        require_once($CFG->dirroot . '/mod/guacamole/locallib.php');
+
+        // Deduplicate before adding the unique key so existing sites can upgrade.
+        guacamole_deduplicate_computer_records();
+
+        $table = new xmldb_table('guacamole_computers');
+        $key = new xmldb_key('imageuser', XMLDB_KEY_UNIQUE, ['imageid', 'userid']);
+        if (!$dbman->find_key_name($table, $key)) {
+            $dbman->add_key($table, $key);
+        }
+
+        upgrade_mod_savepoint(true, 2026122101, 'guacamole');
     }
 
     return true;
