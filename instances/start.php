@@ -44,6 +44,19 @@ require_login($course, true, $cm);
 $context = context_module::instance($cm->id);
 require_capability('mod/guacamole:view', $context);
 
+$guacamole = $DB->get_record('guacamole', ['id' => $cm->instance], '*', MUST_EXIST);
+$event = \mod_guacamole\event\course_module_viewed::create([
+    'objectid' => $cm->instance,
+    'context' => $context,
+]);
+$event->add_record_snapshot('course', $course);
+$event->add_record_snapshot('guacamole', $guacamole);
+$event->trigger();
+
+require_once($CFG->libdir . '/completionlib.php');
+$completion = new \completion_info($course);
+$completion->set_module_viewed($cm);
+
 if ($userid && $userid !== (int) $USER->id) {
     throw new moodle_exception('accessdenied', 'admin');
 }
