@@ -27,7 +27,7 @@
 
 defined('MOODLE_INTERNAL') || die();
 
-require_once($CFG->dirroot . '/mod/guacamole/instances/google-api-php-client-2.2.1/vendor/autoload.php');
+require_once($CFG->dirroot . '/mod/guacamole/instances/google-api-php-client/vendor/autoload.php');
 
 /**
  * Returns a Google_Client configured with auth and a hard HTTP timeout.

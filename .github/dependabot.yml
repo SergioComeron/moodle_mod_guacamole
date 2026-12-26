@@ -1,7 +1,7 @@
 version: 2
 updates:
   - package-ecosystem: "composer"
-    directory: "/instances/google-api-php-client-2.2.1"
+    directory: "/instances/google-api-php-client"
     schedule:
       interval: "weekly"
       day: "monday"

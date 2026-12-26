@@ -23,7 +23,7 @@
 - An Apache Guacamole server, with a user that the plugin can use.
 - A Google Cloud project with Compute Engine enabled and a service account JSON key file.
 
-The Google API PHP Client is bundled in `instances/google-api-php-client-2.2.1` (Apache-2.0, declared in `thirdpartylibs.xml`), so no extra Composer step is needed.
+The Google API PHP Client is bundled in `instances/google-api-php-client` (Apache-2.0, declared in `thirdpartylibs.xml`), so no extra Composer step is needed.
 
 ## Installation
 
