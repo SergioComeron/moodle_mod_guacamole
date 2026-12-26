@@ -240,11 +240,101 @@ function guacamole_gcp_status_is_terminal(string $status): bool {
 }
 
 /**
+ * Returns whether a loading computer has waited too long for GCP RUNNING.
+ *
+ * The timeout is measured from timelaststart, which load.php refreshes when it
+ * hands RUNNING confirmation to instances/status.php. Only rows still in
+ * 'loading' can time out; started, stopped and other states are left alone.
+ *
+ * @param stdClass $computer The guacamole_computers record.
+ * @param int|null $now Unix timestamp, or null to use the current time.
+ * @param int|null $timeoutsecs Maximum seconds to wait, or null for the default timeout.
+ * @return bool
+ */
+function guacamole_computer_start_timed_out(
+    stdClass $computer,
+    ?int $now = null,
+    ?int $timeoutsecs = null
+): bool {
+    if ($computer->state !== 'loading') {
+        return false;
+    }
+
+    $started = (int) ($computer->timelaststart ?? 0);
+    if ($started <= 0) {
+        return false;
+    }
+
+    $now = $now ?? time();
+    $timeoutsecs = $timeoutsecs ?? GUACAMOLE_RUNNING_TIMEOUT_SECS;
+
+    return $started <= ($now - max(0, $timeoutsecs));
+}
+
+/**
+ * Applies one GCP status observation to a computer that is starting.
+ *
+ * Used by instances/status.php so RUNNING confirmation happens asynchronously
+ * after load.php returns. RUNNING marks the computer started. Terminal GCP
+ * states, or a loading row that exceeded GUACAMOLE_RUNNING_TIMEOUT_SECS, mark
+ * the computer stopped. Transitional states leave the row in loading.
+ *
+ * @param stdClass|null $computer The guacamole_computers record, if one exists.
+ * @param string $gcpstatus Current GCP instance status string.
+ * @param int|null $now Unix timestamp, or null to use the current time.
+ * @param int|null $timeoutsecs Maximum seconds to wait, or null for the default timeout.
+ * @return stdClass Result with ready, failed, timedout, status and computer.
+ */
+function guacamole_apply_status_poll(
+    ?stdClass $computer,
+    string $gcpstatus,
+    ?int $now = null,
+    ?int $timeoutsecs = null
+): stdClass {
+    $result = (object) [
+        'ready' => false,
+        'failed' => false,
+        'timedout' => false,
+        'status' => $gcpstatus,
+        'computer' => $computer,
+    ];
+
+    if ($gcpstatus === 'RUNNING') {
+        if ($computer && $computer->state !== 'started') {
+            $result->computer = guacamole_mark_computer_started($computer);
+        }
+        $result->ready = true;
+        return $result;
+    }
+
+    if (guacamole_gcp_status_is_terminal($gcpstatus)) {
+        if ($computer) {
+            $result->computer = guacamole_mark_computer_start_failed($computer);
+        }
+        $result->failed = true;
+        return $result;
+    }
+
+    if ($computer && guacamole_computer_start_timed_out($computer, $now, $timeoutsecs)) {
+        $result->computer = guacamole_mark_computer_start_failed($computer);
+        $result->failed = true;
+        $result->timedout = true;
+        return $result;
+    }
+
+    return $result;
+}
+
+/**
  * Polls a GCP status provider until the instance is RUNNING.
  *
  * Retries while the instance is still starting (PROVISIONING, STAGING, REPAIRING
  * or not yet visible). Fails immediately on a terminal non-running state or when
  * the status provider throws. Does not change the computer database state.
+ *
+ * Kept for callers and tests that still need a synchronous wait. The HTTP start
+ * path in instances/load.php no longer blocks on this poll: it leaves the
+ * computer in loading and lets instances/status.php confirm RUNNING.
  *
  * The Guacamole readiness delay ($CFG->guacamole_seconds_wait / waitSecs) is
  * independent of this poll: callers should wait for RUNNING first, then apply
@@ -362,6 +452,10 @@ function guacamole_mark_computer_start_failed(stdClass $computer): ?stdClass {
  * On timeout, a terminal GCP state, or an API error the computer is moved to
  * stopped and the exception is rethrown so the caller can surface a clean error.
  * The computer is never marked started unless the wait returns RUNNING.
+ *
+ * Kept for callers and tests that still need a synchronous confirmation.
+ * instances/load.php does not call this helper: it returns while the computer
+ * is still loading, and instances/status.php marks the row started after RUNNING.
  *
  * @param stdClass $computer The guacamole_computers record.
  * @param callable $statusprovider Callback returning the current GCP status string.

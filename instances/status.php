@@ -66,23 +66,29 @@ try {
 }
 
 $messages = [
-    'STAGING'    => get_string('vm_staging', 'guacamole'),
-    'RUNNING'    => get_string('vm_running', 'guacamole'),
-    'STOPPING'   => get_string('vm_preparing', 'guacamole'),
-    'TERMINATED' => get_string('vm_preparing', 'guacamole'),
-    ''           => get_string('vm_preparing', 'guacamole'),
+    'PROVISIONING' => get_string('vm_staging', 'guacamole'),
+    'STAGING'      => get_string('vm_staging', 'guacamole'),
+    'RUNNING'      => get_string('vm_running', 'guacamole'),
+    'STOPPING'     => get_string('vm_preparing', 'guacamole'),
+    'TERMINATED'   => get_string('vm_preparing', 'guacamole'),
+    ''             => get_string('vm_preparing', 'guacamole'),
 ];
 $message = $messages[$gcpstatus] ?? get_string('vm_preparing', 'guacamole');
 
-if ($gcpstatus === 'RUNNING') {
-    if ($guacamolecomputer && $guacamolecomputer->state !== 'started') {
-        guacamole_mark_computer_started($guacamolecomputer);
-    }
+$computer = $guacamolecomputer ?: null;
+$result = guacamole_apply_status_poll($computer, (string) $gcpstatus);
+
+if ($result->ready) {
     echo json_encode(['ready' => true, 'message' => get_string('vm_ready', 'guacamole')]);
-} else if (guacamole_gcp_status_is_terminal($gcpstatus)) {
-    if ($guacamolecomputer) {
-        guacamole_mark_computer_start_failed($guacamolecomputer);
-    }
+} else if ($result->timedout) {
+    $laststatus = $gcpstatus !== '' ? $gcpstatus : 'UNKNOWN';
+    echo json_encode([
+        'ready' => false,
+        'error' => get_string('vm_starttimeout', 'guacamole', $laststatus),
+        'status' => 'vm_starttimeout',
+        'message' => get_string('vm_starttimeout', 'guacamole', $laststatus),
+    ]);
+} else if ($result->failed) {
     echo json_encode([
         'ready' => false,
         'error' => get_string('vm_startfailed', 'guacamole', $gcpstatus),

@@ -27,6 +27,7 @@
 
 require_once(dirname(dirname(dirname(dirname(__FILE__)))) . '/config.php');
 require_once(dirname(dirname(__FILE__)) . '/lib.php');
+require_once(dirname(dirname(__FILE__)) . '/locallib.php');
 
 global $CFG, $DB, $PAGE;
 require_once($CFG->dirroot . '/mod/guacamole/instances/lib.php');
@@ -147,6 +148,9 @@ if ($stateblocked) {
     $statusurl = json_encode($CFG->wwwroot . '/mod/guacamole/instances/status.php');
     $waittime  = (int)($CFG->guacamole_seconds_wait ?? 30);
     $readymsg  = get_string('vm_ready', 'guacamole');
+    $timeoutmsg = get_string('vm_starttimeout', 'guacamole', 'UNKNOWN');
+    // Client safeguard slightly above the server timeout so status.php can fail first.
+    $polltimeoutms = (GUACAMOLE_RUNNING_TIMEOUT_SECS + 30) * 1000;
 
     echo '<script>';
     echo 'var bar=document.getElementById("bar");';
@@ -155,7 +159,10 @@ if ($stateblocked) {
     echo 'var urlG=null;';
     echo 'var progress=0;';
     echo 'var waitSecs=0;'; // Overridden by load.php response.
+    echo 'var pollStarted=0;';
+    echo 'var pollTimeoutMs=' . (int) $polltimeoutms . ';';
     echo 'var msgRestarting=' . json_encode($restarting) . ';';
+    echo 'var msgTimeout=' . json_encode($timeoutmsg) . ';';
 
     echo 'function setProgress(p,text){';
     echo '  progress=Math.min(p,100);';
@@ -179,7 +186,11 @@ if ($stateblocked) {
     echo '}';
 
     echo 'var statusParams=new URLSearchParams(' . $statparams . ');';
+    echo 'function pollTimedOut(){';
+    echo '  return pollStarted>0 && (Date.now()-pollStarted)>pollTimeoutMs;';
+    echo '}';
     echo 'function pollStatus(){';
+    echo '  if(pollTimedOut()){showError(msgTimeout);return;}';
     echo '  fetch(' . $statusurl . ',{method:"POST",body:statusParams})';
     echo '    .then(function(r){return r.json();})';
     echo '    .then(function(d){';
@@ -188,12 +199,17 @@ if ($stateblocked) {
     echo '      if(d.ready){';
     echo '        setProgress(92,' . json_encode($readymsg) . ');';
     echo '        startCountdown();';
-    echo '      } else {setTimeout(pollStatus,5000);}';
+    echo '      } else if(pollTimedOut()){showError(msgTimeout);}';
+    echo '      else{setTimeout(pollStatus,5000);}';
     echo '    })';
-    echo '    .catch(function(){setTimeout(pollStatus,5000);});';
+    echo '    .catch(function(){';
+    echo '      if(pollTimedOut()){showError(msgTimeout);}';
+    echo '      else{setTimeout(pollStatus,5000);}';
+    echo '    });';
     echo '}';
 
     echo 'function startCountdown(){';
+    echo '  if(!waitSecs){setProgress(100);document.location.href=urlG;return;}';
     echo '  var remaining=waitSecs;';
     echo '  var step=8/waitSecs;'; // fill from 92% to 100% over waitSecs seconds.
     echo '  var cd=setInterval(function(){';
@@ -214,8 +230,8 @@ if ($stateblocked) {
     echo '      urlG=data.urlG;';
     echo '      waitSecs=data.waitSecs||0;';
     echo '      if(!data.isNew){setProgress(55,msgRestarting);}else{setProgress(55);}';
-    echo '      if(data.waitSecs===0){setProgress(100);setTimeout(function(){document.location.href=urlG;},600);}';
-    echo '      else{setTimeout(pollStatus,5000);}';
+    echo '      if(waitSecs===0){setProgress(100);setTimeout(function(){document.location.href=urlG;},600);}';
+    echo '      else{pollStarted=Date.now();setTimeout(pollStatus,5000);}';
     echo '    })';
     echo '    .catch(function(e){showError(e&&e.message?e.message:null);});';
     echo '}';

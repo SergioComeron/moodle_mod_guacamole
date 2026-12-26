@@ -37,6 +37,8 @@ require_once($CFG->dirroot . '/mod/guacamole/locallib.php');
  * @covers ::guacamole_mark_computer_started
  * @covers ::guacamole_mark_computer_start_failed
  * @covers ::guacamole_gcp_status_is_terminal
+ * @covers ::guacamole_computer_start_timed_out
+ * @covers ::guacamole_apply_status_poll
  */
 final class instance_status_test extends \advanced_testcase {
     /**
@@ -254,5 +256,131 @@ final class instance_status_test extends \advanced_testcase {
         $stored = $DB->get_record('guacamole_computers', ['id' => $computer->id], '*', MUST_EXIST);
         $this->assertEquals('stopped', $stored->state);
         $this->assertNotEquals('started', $stored->state);
+    }
+
+    /**
+     * A loading computer times out only after GUACAMOLE_RUNNING_TIMEOUT_SECS.
+     */
+    public function test_loading_timeout_uses_timelaststart(): void {
+        $user = $this->getDataGenerator()->create_user();
+        $computer = $this->create_loading_computer($user);
+        $computer->timelaststart = 1000;
+
+        $this->assertFalse(guacamole_computer_start_timed_out($computer, 1000 + GUACAMOLE_RUNNING_TIMEOUT_SECS - 1));
+        $this->assertTrue(guacamole_computer_start_timed_out($computer, 1000 + GUACAMOLE_RUNNING_TIMEOUT_SECS));
+
+        $computer->state = 'started';
+        $this->assertFalse(guacamole_computer_start_timed_out($computer, 1000 + GUACAMOLE_RUNNING_TIMEOUT_SECS + 10));
+    }
+
+    /**
+     * Asynchronous polling leaves a loading computer unchanged while GCP is still starting.
+     */
+    public function test_status_poll_keeps_loading_during_provisioning(): void {
+        global $DB;
+
+        $user = $this->getDataGenerator()->create_user();
+        $computer = $this->create_loading_computer($user);
+        $computer->timelaststart = 1000;
+
+        foreach (['PROVISIONING', 'STAGING', ''] as $status) {
+            $result = guacamole_apply_status_poll($computer, $status, 1010);
+            $this->assertFalse($result->ready);
+            $this->assertFalse($result->failed);
+            $this->assertFalse($result->timedout);
+            $this->assertEquals($status, $result->status);
+        }
+
+        $stored = $DB->get_record('guacamole_computers', ['id' => $computer->id], '*', MUST_EXIST);
+        $this->assertEquals('loading', $stored->state);
+    }
+
+    /**
+     * Asynchronous polling marks the computer started only after GCP reports RUNNING.
+     */
+    public function test_status_poll_running_marks_started(): void {
+        global $DB;
+
+        $user = $this->getDataGenerator()->create_user();
+        $computer = $this->create_loading_computer($user);
+
+        $staging = guacamole_apply_status_poll($computer, 'STAGING', time());
+        $this->assertFalse($staging->ready);
+        $this->assertEquals('loading', $DB->get_field('guacamole_computers', 'state', ['id' => $computer->id]));
+
+        $result = guacamole_apply_status_poll($computer, 'RUNNING', time());
+        $stored = $DB->get_record('guacamole_computers', ['id' => $computer->id], '*', MUST_EXIST);
+
+        $this->assertTrue($result->ready);
+        $this->assertFalse($result->failed);
+        $this->assertEquals('started', $result->computer->state);
+        $this->assertEquals('started', $stored->state);
+    }
+
+    /**
+     * Asynchronous polling fails immediately on a terminal GCP state.
+     */
+    public function test_status_poll_terminal_marks_failed(): void {
+        global $DB;
+
+        $user = $this->getDataGenerator()->create_user();
+        $computer = $this->create_loading_computer($user);
+
+        $result = guacamole_apply_status_poll($computer, 'TERMINATED', time());
+        $stored = $DB->get_record('guacamole_computers', ['id' => $computer->id], '*', MUST_EXIST);
+
+        $this->assertFalse($result->ready);
+        $this->assertTrue($result->failed);
+        $this->assertFalse($result->timedout);
+        $this->assertEquals('stopped', $stored->state);
+        $this->assertNotEquals('started', $stored->state);
+    }
+
+    /**
+     * Asynchronous polling times out a loading computer that never reaches RUNNING.
+     */
+    public function test_status_poll_timeout_marks_failed(): void {
+        global $DB;
+
+        $user = $this->getDataGenerator()->create_user();
+        $computer = $this->create_loading_computer($user);
+        $computer->timelaststart = 1000;
+        $DB->update_record('guacamole_computers', $computer);
+
+        $result = guacamole_apply_status_poll(
+            $computer,
+            'STAGING',
+            1000 + GUACAMOLE_RUNNING_TIMEOUT_SECS
+        );
+        $stored = $DB->get_record('guacamole_computers', ['id' => $computer->id], '*', MUST_EXIST);
+
+        $this->assertFalse($result->ready);
+        $this->assertTrue($result->failed);
+        $this->assertTrue($result->timedout);
+        $this->assertEquals('stopped', $stored->state);
+        $this->assertNotEquals('started', $stored->state);
+    }
+
+    /**
+     * RUNNING still wins if the timeout window has already elapsed.
+     */
+    public function test_status_poll_running_after_timeout_window_marks_started(): void {
+        global $DB;
+
+        $user = $this->getDataGenerator()->create_user();
+        $computer = $this->create_loading_computer($user);
+        $computer->timelaststart = 1000;
+        $DB->update_record('guacamole_computers', $computer);
+
+        $result = guacamole_apply_status_poll(
+            $computer,
+            'RUNNING',
+            1000 + GUACAMOLE_RUNNING_TIMEOUT_SECS + 5
+        );
+        $stored = $DB->get_record('guacamole_computers', ['id' => $computer->id], '*', MUST_EXIST);
+
+        $this->assertTrue($result->ready);
+        $this->assertFalse($result->timedout);
+        $this->assertEquals('started', $stored->state);
     }
 }
