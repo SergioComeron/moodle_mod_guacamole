@@ -38,10 +38,14 @@ $computerid = optional_param('comp', 0, PARAM_INT);
 $userid     = optional_param('usr', 0, PARAM_INT);
 
 require_login($course, true, $cm);
+require_capability('mod/guacamole:view', context_module::instance($cm->id));
 require_sesskey();
 
 if ($userid !== (int)$USER->id) {
     throw new moodle_exception('accessdenied', 'admin');
+}
+if ($gu && $gu !== (int) $cm->instance) {
+    throw new moodle_exception('invalidcoursemodule');
 }
 
 $PAGE->set_url('/mod/guacamole/start.php');
