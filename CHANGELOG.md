@@ -1,5 +1,14 @@
 # Changelog
 
+## [v1.11.1] - 2026-12-26
+
+### Correcciones
+- security: enforce `require_login()` and `mod/guacamole:manageimages` before reading or writing `guacamole_images` in `editimage.php` and `manageimages.php`, switch image `name` and `cloudimage` fields to `PARAM_TEXT`, escape image names with `s()`, and require a valid `sesskey` for image deletes (PR #52; reported privately by Ugur Celik / @ucsurf)
+- security: harden sibling endpoints (`showimages.php`, `view.php`, `getter.php`, `grade.php`, `instances/drive.php`, `instances/start.php`, `instances/load.php`, `instances/status.php`) with login, capability, sesskey, and output escaping checks (PR #52)
+
+### Otros cambios
+- docs: add root `SECURITY.md` with GitHub Private vulnerability reporting instructions (PR #52)
+
 ## [v1.11] - 2026-12-21
 
 ### Correcciones
