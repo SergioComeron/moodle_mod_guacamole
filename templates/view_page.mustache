@@ -1,0 +1,137 @@
+{{!
+    This file is part of Moodle - http://moodle.org/
+
+    Moodle is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version.
+
+    Moodle is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with Moodle.  If not, see <http://www.gnu.org/licenses/>.
+}}
+{{!
+    @template mod_guacamole/view_page
+
+    Activity view page for a Guacamole virtual lab.
+
+    Classes required for JS:
+    * .button
+    * .button2
+    * #guacamole-view-open-notice
+
+    Data attributes required for JS:
+    * data-url
+
+    Context variables required for this template:
+    * hasalert
+    * alertclass
+    * alertmessage
+    * showslots
+    * slotslabel
+    * hasmachine
+    * machine
+    * hascreatebutton
+    * createurl
+    * createlabel
+    * hasoutdated
+    * outdated
+    * hashelp
+    * helptitle
+    * helphtml
+    * hasactions
+    * openinnewtab
+    * closelabel
+
+    Example context (json):
+    {
+        "hasalert": false,
+        "showslots": true,
+        "slotslabel": "Free lab slots: 3 of 5",
+        "hasmachine": false,
+        "hascreatebutton": true,
+        "createurl": "./instances/start.php?img=1&usr=2&id=3&gu=4&comp=0",
+        "createlabel": "Create and start the virtual machine",
+        "hasoutdated": false,
+        "hashelp": false,
+        "hasactions": true,
+        "openinnewtab": "The virtual machine is open in a new tab",
+        "closelabel": "Close"
+    }
+}}
+<div class="mod-guacamole-view">
+    {{#showslots}}
+        <p class="mb-3">{{slotslabel}}</p>
+    {{/showslots}}
+
+    {{#hasalert}}
+        <div class="alert {{alertclass}}" role="alert">{{alertmessage}}</div>
+    {{/hasalert}}
+
+    {{#hasmachine}}
+        <div class="card mb-3">
+            <div class="card-body">
+                <dl class="row g-0 mb-0">
+                    {{#machine.rows}}
+                        <dt class="col-12 col-md-5">{{label}}</dt>
+                        <dd class="col-12 col-md-7">{{value}}</dd>
+                    {{/machine.rows}}
+                </dl>
+                <button type="button" class="btn btn-primary btn-lg button mt-3" data-url="{{machine.buttonurl}}">
+                    {{machine.buttonlabel}}
+                </button>
+            </div>
+        </div>
+    {{/hasmachine}}
+
+    {{#hascreatebutton}}
+        <button type="button" class="btn btn-primary btn-lg button" data-url="{{createurl}}">
+            {{createlabel}}
+        </button>
+    {{/hascreatebutton}}
+
+    {{#hasoutdated}}
+        <div class="card mb-3">
+            <div class="card-body">
+                <p class="mb-2">
+                    <span class="badge badge-warning bg-warning text-dark">{{outdated.badge}}</span>
+                </p>
+                <div class="alert alert-warning mb-3" role="alert">
+                    <h3 class="alert-heading h5">{{outdated.title}}</h3>
+                    <p>{{outdated.message}}</p>
+                    <hr>
+                    <p class="mb-0">{{outdated.detail}}</p>
+                </div>
+                <button type="button" class="btn btn-primary btn-lg button2" data-url="{{outdated.createurl}}">
+                    {{outdated.createlabel}}
+                </button>
+            </div>
+        </div>
+    {{/hasoutdated}}
+
+    {{#hashelp}}
+        <div class="mt-3">
+            <h2 class="h4">{{helptitle}}</h2>
+            <div>{{{helphtml}}}</div>
+        </div>
+    {{/hashelp}}
+
+    {{#hasactions}}
+        <div id="guacamole-view-open-notice" class="d-none">
+            <div class="alert alert-info alert-dismissible fade show" role="alert">
+                {{openinnewtab}}
+                <button type="button" class="btn-close close" data-dismiss="alert" data-bs-dismiss="alert"
+                        aria-label="{{closelabel}}">
+                    <span class="visually-hidden sr-only">{{closelabel}}</span>
+                </button>
+            </div>
+            {{#hashelp}}
+                <div class="mt-3">{{{helphtml}}}</div>
+            {{/hashelp}}
+        </div>
+    {{/hasactions}}
+</div>
