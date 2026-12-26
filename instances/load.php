@@ -230,7 +230,7 @@ try {
         $guacamolecomputer->timelaststart = time();
         $DB->update_record('guacamole_computers', $guacamolecomputer);
         if ($waitsecs <= 0) {
-            // start.php only polls status.php when waitSecs > 0.
+            // Start.php only polls status.php when waitSecs > 0.
             $waitsecs = 1;
         }
     }
