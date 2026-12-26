@@ -220,16 +220,20 @@ try {
             $str  = $guaidconnection . "\0" . $type . "\0" . $database;
             $urlg = $CFG->guacamole_domain . '/guacamole/#/client/' . base64_encode($str);
         }
-    }
 
-    // Confirm GCP RUNNING before reporting success. waitSecs remains the separate
-    // Guacamole/guest-OS readiness delay applied by start.php after RUNNING.
-    guacamole_confirm_computer_running(
-        $guacamolecomputer,
-        static function () use ($computername) {
-            return getInstanceStatus($computername);
+        // Leave the computer in loading and return immediately. start.php polls
+        // instances/status.php until GCP reports RUNNING, so this request does
+        // not block on the RUNNING wait. waitSecs remains the separate
+        // Guacamole/guest-OS readiness delay applied after RUNNING.
+        $guacamolecomputer = $DB->get_record('guacamole_computers', ['id' => $guacamolecomputer->id], '*', MUST_EXIST);
+        $guacamolecomputer->state = 'loading';
+        $guacamolecomputer->timelaststart = time();
+        $DB->update_record('guacamole_computers', $guacamolecomputer);
+        if ($waitsecs <= 0) {
+            // Start.php only polls status.php when waitSecs > 0.
+            $waitsecs = 1;
         }
-    );
+    }
 
     $varr             = [];
     $varr['urlG']     = $urlg;
