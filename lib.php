@@ -381,6 +381,63 @@ function guacamole_api_request($token, $endpoint, $method = 'GET', $body = null,
 }
 
 /**
+ * Returns the newest non-empty Entra ID / auth_oidc username for a Moodle user.
+ *
+ * @param int $userid Moodle user id.
+ * @return string The oidcusername value from auth_oidc_token.
+ * @throws moodle_exception When the auth_oidc_token table is missing or no username is stored.
+ */
+function guacamole_oidc_username(int $userid): string {
+    global $DB;
+
+    if (!$DB->get_manager()->table_exists('auth_oidc_token')) {
+        throw new moodle_exception('noidcusername', 'mod_guacamole');
+    }
+
+    $tokens = $DB->get_records('auth_oidc_token', ['userid' => $userid], 'id DESC', 'id, oidcusername');
+    foreach ($tokens as $token) {
+        if (!empty($token->oidcusername)) {
+            return $token->oidcusername;
+        }
+    }
+
+    throw new moodle_exception('noidcusername', 'mod_guacamole');
+}
+
+/**
+ * Resolves the Guacamole account name for a Moodle user.
+ *
+ * When $CFG->guacamole_username_source is 'oidc', the Entra ID username stored by
+ * auth_oidc is used. Otherwise the Moodle username is returned, preserving the
+ * historical behaviour of existing sites.
+ *
+ * @param stdClass|int $userorid Moodle user record (with id and username) or user id.
+ * @return string The username to use in Guacamole.
+ * @throws moodle_exception When OIDC mode is enabled and no Entra ID username exists.
+ */
+function guacamole_resolve_username($userorid): string {
+    global $CFG, $DB;
+
+    if (is_object($userorid)) {
+        $userid = (int) $userorid->id;
+        $user = $userorid;
+    } else {
+        $userid = (int) $userorid;
+        $user = null;
+    }
+
+    if (($CFG->guacamole_username_source ?? 'username') === 'oidc') {
+        return guacamole_oidc_username($userid);
+    }
+
+    if ($user === null || !isset($user->username) || $user->username === '') {
+        $user = $DB->get_record('user', ['id' => $userid], 'id, username', MUST_EXIST);
+    }
+
+    return $user->username;
+}
+
+/**
  * Checks whether the configured Guacamole user has permission on a connection.
  *
  * @param string $idconnection The Guacamole connection identifier.

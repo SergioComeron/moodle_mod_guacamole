@@ -111,12 +111,18 @@ class cron_task extends \core\task\scheduled_task {
                 continue;
             }
 
+            try {
+                $guacuser = guacamole_resolve_username($guacamolecomputer->userid);
+            } catch (\moodle_exception $e) {
+                mtrace('....' . $e->getMessage());
+                continue;
+            }
+
             $guacamolecomputer->state = 'shutdown';
             $DB->update_record('guacamole_computers', $guacamolecomputer);
 
-            $user = $DB->get_record('user', ['id' => $guacamolecomputer->userid]);
             if (!empty($guacamolecomputer->guaidconnection)) {
-                quitarPermiso($guacamolecomputer->guaidconnection, $user->username);
+                quitarPermiso($guacamolecomputer->guaidconnection, $guacuser);
                 eliminarConexion($guacamolecomputer->guaidconnection);
             }
 

@@ -61,6 +61,7 @@ try {
     $user      = $DB->get_record('user', ['id' => $userid]);
     $guacamole = $DB->get_record('guacamole', ['id' => $gu]);
     $image     = $DB->get_record('guacamole_images', ['id' => $imageid]);
+    $guacuser  = guacamole_resolve_username($user);
 
     $guacamolecomputer = null;
     if ($computerid == 0) {
@@ -100,12 +101,12 @@ try {
 
         createInstance($image->id, $user->id);
         $computername  = strtolower($computername);
-        crearUsuario($user->username);
+        crearUsuario($guacuser);
         $guaidconnection = crearConexion($image->id, $user->id, $computername);
         if (empty($guaidconnection)) {
             $guaidconnection = obtenerIdInstanciaGuacamole($computername);
         }
-        darPermiso($guaidconnection, $user->username);
+        darPermiso($guaidconnection, $guacuser);
 
         $guacamolecomputer = guacamole_finish_computer_creation($claimedcomputer, $guaidconnection);
         $guacamolecomputer->timecreated = $claimedcomputer->timecreated ?: $timecreated;
@@ -156,9 +157,9 @@ try {
         if ($guacamole->minutestoshutdown > $guacamolecomputer->minutestoshutdown) {
             $guacamolecomputer->minutestoshutdown = $guacamole->minutestoshutdown;
         }
-        crearUsuario($user->username);
+        crearUsuario($guacuser);
         if ($oldstate != 'started') {
-            darPermiso($guacamolecomputer->guaidconnection, $user->username);
+            darPermiso($guacamolecomputer->guaidconnection, $guacuser);
         }
         $DB->update_record('guacamole_computers', $guacamolecomputer);
     }
@@ -213,7 +214,7 @@ try {
             if (empty($guaidconnection)) {
                 $guaidconnection = obtenerIdInstanciaGuacamole($computername);
             }
-            darPermiso($guaidconnection, $user->username);
+            darPermiso($guaidconnection, $guacuser);
             $guacamolecomputer = guacamole_finish_computer_creation($claimedcomputer, $guaidconnection);
             $claimedcomputer = null;
             $str  = $guaidconnection . "\0" . $type . "\0" . $database;
