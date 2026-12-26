@@ -72,11 +72,7 @@ class overview extends \core_courseformat\activityoverviewbase {
             $items['timeopen'] = $opendate;
         }
 
-        if ($this->is_manager()) {
-            $items['instances'] = $this->get_instances_overview();
-        } else {
-            $items['computerstate'] = $this->get_computer_state_overview();
-        }
+        $items['computerstate'] = $this->get_computer_state_overview();
 
         return $items;
     }
@@ -173,7 +169,7 @@ class overview extends \core_courseformat\activityoverviewbase {
     }
 
     /**
-     * Current user's computer state for students.
+     * Current user's computer state, shown to every user who can view the activity.
      *
      * @return overviewitem
      */
@@ -207,56 +203,6 @@ class overview extends \core_courseformat\activityoverviewbase {
             value: $value,
             content: $content,
         );
-    }
-
-    /**
-     * Active instances versus capacity for teachers and managers.
-     *
-     * @return overviewitem
-     */
-    private function get_instances_overview(): overviewitem {
-        $image = $this->get_image();
-        $used = 0;
-        $max = 0;
-        if ($image) {
-            $used = getComputersUsed($image->id);
-            $max = (int) $image->maxnuminstances;
-        }
-
-        $count = get_string('overviewinstancescount', 'guacamole', (object) [
-            'used' => $used,
-            'max' => $max,
-        ]);
-        $atcapacity = $max > 0 && $used >= $max;
-        $alertcount = $atcapacity ? 1 : 0;
-        $alertlabel = $atcapacity ? get_string('overviewatcapacity', 'guacamole') : '';
-
-        $content = $count;
-        if ($atcapacity) {
-            $content .= ' ' . \html_writer::span(
-                get_string('overviewatcapacity', 'guacamole'),
-                'badge bg-danger'
-            );
-        }
-
-        return new overviewitem(
-            name: get_string('overviewactiveinstances', 'guacamole'),
-            value: $count,
-            content: $content,
-            textalign: text_align::CENTER,
-            alertcount: $alertcount,
-            alertlabel: $alertlabel,
-        );
-    }
-
-    /**
-     * Whether the current user manages images or can add the activity.
-     *
-     * @return bool
-     */
-    private function is_manager(): bool {
-        return has_capability('mod/guacamole:manageimages', $this->context)
-            || has_capability('mod/guacamole:addinstance', $this->context);
     }
 
     /**

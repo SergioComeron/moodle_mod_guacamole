@@ -42,6 +42,9 @@ final class overview_test extends \advanced_testcase {
     /** @var \stdClass Teacher user. */
     private $teacher;
 
+    /** @var \stdClass Manager user. */
+    private $manager;
+
     /** @var \stdClass Activity record. */
     private $activity;
 
@@ -59,6 +62,7 @@ final class overview_test extends \advanced_testcase {
         $this->course = $this->getDataGenerator()->create_course();
         $this->student = $this->getDataGenerator()->create_and_enrol($this->course, 'student');
         $this->teacher = $this->getDataGenerator()->create_and_enrol($this->course, 'editingteacher');
+        $this->manager = $this->getDataGenerator()->create_and_enrol($this->course, 'manager');
         $this->image = $this->create_image();
         $this->activity = $this->getDataGenerator()->create_module('guacamole', [
             'course' => $this->course->id,
@@ -121,9 +125,9 @@ final class overview_test extends \advanced_testcase {
     }
 
     /**
-     * Students see their own computer state, including the empty "not started" case.
+     * Users see their own computer state, including the empty "not started" case.
      *
-     * @dataProvider student_computer_state_provider
+     * @dataProvider computer_state_provider
      * @param string|null $state Computer state, or null when no record exists.
      * @param string $expectedvalue Overview value.
      * @param string $expectedstring Language string identifier for the badge.
@@ -134,28 +138,15 @@ final class overview_test extends \advanced_testcase {
         }
 
         $this->setUser($this->student);
-        $items = $this->get_overview()->get_extra_overview_items();
-        $this->assertArrayHasKey('computerstate', $items);
-        $this->assertArrayNotHasKey('instances', $items);
-        $this->assertEquals($expectedvalue, $items['computerstate']->get_value());
-        $this->assertStringContainsString(get_string($expectedstring, 'guacamole'), $items['computerstate']->get_content());
-        $this->assertStringContainsString('badge', $items['computerstate']->get_content());
-
-        if ($state === 'started' || $state === 'stopped') {
-            $this->assertStringContainsString(get_string('laststart', 'guacamole'), $items['computerstate']->get_content());
-            $this->assertStringContainsString(get_string('datetodelete', 'guacamole'), $items['computerstate']->get_content());
-        }
-        if ($state === 'deleting') {
-            $this->assertStringContainsString(get_string('datetodelete', 'guacamole'), $items['computerstate']->get_content());
-        }
+        $this->assert_personal_computer_state($state, $expectedvalue, $expectedstring);
     }
 
     /**
-     * Student computer state cases.
+     * Computer state cases shown in the overview.
      *
      * @return array
      */
-    public static function student_computer_state_provider(): array {
+    public static function computer_state_provider(): array {
         return [
             'no_computer' => [null, 'notstarted', 'overviewnotstarted'],
             'started' => ['started', 'started', 'overviewrunning'],
@@ -167,41 +158,43 @@ final class overview_test extends \advanced_testcase {
     }
 
     /**
-     * Teachers and managers see active instances versus capacity.
+     * Teachers and managers see the same personal computer state column as students.
+     *
+     * @dataProvider privileged_user_computer_state_provider
+     * @param string $role User role: teacher, manager, or admin.
+     * @param string|null $state Computer state, or null when no record exists.
+     * @param string $expectedvalue Overview value.
+     * @param string $expectedstring Language string identifier for the badge.
      */
-    public function test_teacher_sees_active_instances_versus_capacity(): void {
+    public function test_privileged_users_see_personal_computer_state(
+        string $role,
+        ?string $state,
+        string $expectedvalue,
+        string $expectedstring
+    ): void {
         $this->create_computer($this->student->id, 'started');
-        $other = $this->getDataGenerator()->create_and_enrol($this->course, 'student');
-        $this->create_computer($other->id, 'stopped');
+        $user = $this->get_privileged_user($role);
+        if ($state !== null) {
+            $this->create_computer($user->id, $state);
+        }
 
-        $this->setUser($this->teacher);
-        $items = $this->get_overview()->get_extra_overview_items();
-        $this->assertArrayHasKey('instances', $items);
-        $this->assertArrayNotHasKey('computerstate', $items);
-        $this->assertEquals(get_string('overviewactiveinstances', 'guacamole'), $items['instances']->get_name());
-        $expected = get_string('overviewinstancescount', 'guacamole', (object) [
-            'used' => 1,
-            'max' => 5,
-        ]);
-        $this->assertEquals($expected, $items['instances']->get_value());
-        $this->assertEquals(0, $items['instances']->get_alert_count());
+        $this->setUser($user);
+        $this->assert_personal_computer_state($state, $expectedvalue, $expectedstring);
     }
 
     /**
-     * Capacity alert is raised when the image is full.
+     * Privileged users and computer state combinations.
+     *
+     * @return array
      */
-    public function test_teacher_capacity_alert_when_full(): void {
-        global $DB;
-
-        $this->image->maxnuminstances = 1;
-        $DB->update_record('guacamole_images', $this->image);
-        $this->create_computer($this->student->id, 'started');
-
-        $this->setUser($this->teacher);
-        $items = $this->get_overview()->get_extra_overview_items();
-        $this->assertEquals(1, $items['instances']->get_alert_count());
-        $this->assertEquals(get_string('overviewatcapacity', 'guacamole'), $items['instances']->get_alert_label());
-        $this->assertStringContainsString(get_string('overviewatcapacity', 'guacamole'), $items['instances']->get_content());
+    public static function privileged_user_computer_state_provider(): array {
+        $cases = [];
+        foreach (['teacher', 'manager', 'admin'] as $role) {
+            foreach (self::computer_state_provider() as $name => $statecase) {
+                $cases[$role . '_' . $name] = array_merge([$role], $statecase);
+            }
+        }
+        return $cases;
     }
 
     /**
@@ -237,6 +230,18 @@ final class overview_test extends \advanced_testcase {
         $item = $this->get_overview()->get_actions_overview();
         $this->assertEquals(get_string('createandstart', 'guacamole'), $item->get_value());
         $this->assert_start_action($item, 0);
+    }
+
+    /**
+     * Teachers without their own computer get the same Create and start action as students.
+     */
+    public function test_teacher_action_create_and_start_when_no_computer(): void {
+        $this->create_computer($this->student->id, 'started');
+        $this->setUser($this->teacher);
+
+        $item = $this->get_overview()->get_actions_overview();
+        $this->assertEquals(get_string('createandstart', 'guacamole'), $item->get_value());
+        $this->assert_start_action($item, 0, (int) $this->teacher->id);
     }
 
     /**
@@ -311,6 +316,47 @@ final class overview_test extends \advanced_testcase {
     }
 
     /**
+     * Return a teacher, manager, or admin user.
+     *
+     * @param string $role Role name.
+     * @return \stdClass
+     */
+    private function get_privileged_user(string $role): \stdClass {
+        if ($role === 'admin') {
+            return get_admin();
+        }
+        if ($role === 'manager') {
+            return $this->manager;
+        }
+        return $this->teacher;
+    }
+
+    /**
+     * Assert the current user sees their own computer state column.
+     *
+     * @param string|null $state Computer state, or null when no record exists.
+     * @param string $expectedvalue Overview value.
+     * @param string $expectedstring Language string identifier for the badge.
+     */
+    private function assert_personal_computer_state(?string $state, string $expectedvalue, string $expectedstring): void {
+        $items = $this->get_overview()->get_extra_overview_items();
+        $this->assertArrayHasKey('computerstate', $items);
+        $this->assertArrayNotHasKey('instances', $items);
+        $this->assertEquals(get_string('overviewcomputerstate', 'guacamole'), $items['computerstate']->get_name());
+        $this->assertEquals($expectedvalue, $items['computerstate']->get_value());
+        $this->assertStringContainsString(get_string($expectedstring, 'guacamole'), $items['computerstate']->get_content());
+        $this->assertStringContainsString('badge', $items['computerstate']->get_content());
+
+        if ($state === 'started' || $state === 'stopped') {
+            $this->assertStringContainsString(get_string('laststart', 'guacamole'), $items['computerstate']->get_content());
+            $this->assertStringContainsString(get_string('datetodelete', 'guacamole'), $items['computerstate']->get_content());
+        }
+        if ($state === 'deleting') {
+            $this->assertStringContainsString(get_string('datetodelete', 'guacamole'), $items['computerstate']->get_content());
+        }
+    }
+
+    /**
      * Create a guacamole image record.
      *
      * @param array $overrides Field overrides.
@@ -367,13 +413,14 @@ final class overview_test extends \advanced_testcase {
      *
      * @param \core_courseformat\local\overview\overviewitem $item Overview item.
      * @param int $computerid Expected computer id.
+     * @param int|null $userid Expected user id, defaulting to the student.
      */
-    private function assert_start_action($item, int $computerid): void {
+    private function assert_start_action($item, int $computerid, ?int $userid = null): void {
         $content = $item->get_content();
         $this->assertInstanceOf(\core\output\action_link::class, $content);
         $this->assertStringContainsString('/mod/guacamole/instances/start.php', $content->url->out(false));
         $this->assertEquals($this->image->id, $content->url->get_param('img'));
-        $this->assertEquals($this->student->id, $content->url->get_param('usr'));
+        $this->assertEquals($userid ?? $this->student->id, $content->url->get_param('usr'));
         $this->assertEquals($this->cm->id, $content->url->get_param('id'));
         $this->assertEquals($this->activity->id, $content->url->get_param('gu'));
         $this->assertEquals($computerid, $content->url->get_param('comp'));
