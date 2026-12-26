@@ -17,8 +17,8 @@
 
 ## Requirements
 
-- Moodle 4.0 or later (`$plugin->requires = 2022041900`). CI runs on Moodle 4.5, 5.0, 5.1 and 5.2.
-- PHP 8.1–8.3, as tested in CI (Moodle 5.0–5.1 require PHP 8.2+; Moodle 5.2 requires PHP 8.3+).
+- Moodle 4.0 or later (`$plugin->requires = 2022041900`). CI runs on Moodle 4.5, 5.0, 5.2 and 5.3.
+- PHP 8.1–8.3, as tested in CI (Moodle 5.0 requires PHP 8.2+; Moodle 5.2 and 5.3 require PHP 8.3+).
 - MySQL or PostgreSQL (both tested in CI).
 - An Apache Guacamole server, with a user that the plugin can use.
 - A Google Cloud project with Compute Engine enabled and a service account JSON key file.
