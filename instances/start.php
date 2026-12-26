@@ -42,6 +42,15 @@ $course = $DB->get_record('course', ['id' => $cm->course], '*', MUST_EXIST);
 require_login($course, true, $cm);
 
 $context = context_module::instance($cm->id);
+require_capability('mod/guacamole:view', $context);
+
+if ($userid && $userid !== (int) $USER->id) {
+    throw new moodle_exception('accessdenied', 'admin');
+}
+if ($gu && $gu !== (int) $cm->instance) {
+    throw new moodle_exception('invalidcoursemodule');
+}
+
 $PAGE->set_url('/mod/guacamole/instances/start.php', [
     'id' => $id, 'img' => $imageid, 'usr' => $userid, 'gu' => $gu, 'comp' => $computerid,
 ]);

@@ -35,6 +35,7 @@ $course  = $DB->get_record('course', ['id' => $cm->course], '*', MUST_EXIST);
 $userid  = optional_param('usr', 0, PARAM_INT);
 
 require_login($course, true, $cm);
+require_capability('mod/guacamole:view', context_module::instance($cm->id));
 require_sesskey();
 
 if ($userid !== (int)$USER->id) {

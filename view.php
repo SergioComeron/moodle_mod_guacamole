@@ -48,6 +48,7 @@ if ($id) {
 }
 
 require_login($course, true, $cm);
+require_capability('mod/guacamole:view', context_module::instance($cm->id));
 
 $event = \mod_guacamole\event\course_module_viewed::create([
     'objectid' => $PAGE->cm->instance,
@@ -63,7 +64,7 @@ $PAGE->set_heading(format_string($course->fullname));
 echo "<link rel=\"stylesheet\" type=\"text/css\" href=\"./styles.css\" media=\"screen\" />";
 
 echo $OUTPUT->header();
-echo $OUTPUT->heading($guacamole->name);
+echo $OUTPUT->heading(format_string($guacamole->name));
 if ($guacamole->intro) {
     echo $OUTPUT->box(format_module_intro('guacamole', $guacamole, $cm->id), 'generalbox mod_introbox', 'guacamoleintro');
 }
@@ -93,8 +94,8 @@ if ($computerstarted != null) {
         $datep->setTimestamp($computerstarted->timetodelete);
         echo "<p><b>" . get_string('laststart', 'guacamole') . "</b>: " . $dateu->format($datetimeformat) . "</p>";
         echo "<p><b>" . get_string('datetodelete', 'guacamole') . "</b>: " . $datep->format($datetimeformat) . "</p>";
-        echo "<p><b>" . get_string('imagename', 'guacamole') . "</b>: " . $computerstarted->cloudimage . "</p>";
-        echo "<p><b>" . get_string('state', 'guacamole') . "</b>: " . $computerstarted->state . "</p>";
+        echo "<p><b>" . get_string('imagename', 'guacamole') . "</b>: " . s($computerstarted->cloudimage) . "</p>";
+        echo "<p><b>" . get_string('state', 'guacamole') . "</b>: " . s($computerstarted->state) . "</p>";
         $guacamolecomputer = $computerstarted;
         $imageid = $guacamolecomputer->imageid;
         $url = './instances/start.php?img=' . $imageid . '&usr=' . $userid . '&id=' . $id . '&gu=' . $guacamole->id . '&comp=' . $guacamolecomputer->id;
@@ -139,8 +140,8 @@ if ($computerstarted != null) {
                         $dates = new \DateTime();
                         $dates->setTimestamp($guacamolecomputer->timetodelete);
                         echo "<p><b>" . get_string('datetodelete', 'guacamole') . "</b>: " . $dates->format($datetimeformat) . "</p>";
-                        echo "<p><b>" . get_string('imagename', 'guacamole') . "</b>: " . $guacamolecomputer->cloudimage . "</p>";
-                        echo "<p><b>" . get_string('state', 'guacamole') . "</b>: " . $guacamolecomputer->state . "</p>";
+                        echo "<p><b>" . get_string('imagename', 'guacamole') . "</b>: " . s($guacamolecomputer->cloudimage) . "</p>";
+                        echo "<p><b>" . get_string('state', 'guacamole') . "</b>: " . s($guacamolecomputer->state) . "</p>";
 
                         $url = './instances/start.php?img=' . $imageid . '&usr=' . $userid . '&id=' . $id . '&gu=' . $guacamole->id . '&comp=' . $guacamolecomputer->id;
                         echo "<button type=\"button\" class=\"btn btn-primary button\" data-url=\"" . s($url) . "\">";
@@ -161,8 +162,8 @@ if ($computerstarted != null) {
                         $dates = new \DateTime();
                         $dates->setTimestamp($guacamolecomputer->timetodelete);
                         echo "<p><b>" . get_string('datetodelete', 'guacamole') . "</b>: " . $dates->format($datetimeformat) . "</p>";
-                        echo "<p><b>" . get_string('imagename', 'guacamole') . "</b>: " . $guacamolecomputer->cloudimage . "</p>";
-                        echo "<p><b>" . get_string('state', 'guacamole') . "</b>: " . $guacamolecomputer->state . "</p>";
+                        echo "<p><b>" . get_string('imagename', 'guacamole') . "</b>: " . s($guacamolecomputer->cloudimage) . "</p>";
+                        echo "<p><b>" . get_string('state', 'guacamole') . "</b>: " . s($guacamolecomputer->state) . "</p>";
 
                         $url = './instances/start.php?img=' . $imageid . '&usr=' . $userid . '&id=' . $id . '&gu=' . $guacamole->id . '&comp=' . $guacamolecomputer->id;
                         echo "<button type=\"button\" class=\"btn btn-primary button\" data-url=\"" . s($url) . "\">";

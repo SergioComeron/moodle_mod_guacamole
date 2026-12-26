@@ -15,22 +15,25 @@
 // along with Moodle.  If not, see <http://www.gnu.org/licenses/>.
 
 /**
- * Redirect the user to the appropriate submission related page
+ * Returns default shutdown and deletion values for a guacamole image.
  *
  * @package    mod_guacamole
  * @copyright  2019 Sergio Comerón Sánchez-Paniagua <sergiocomeron@icloud.com>
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 
-require_once("../../config.php");
-global $DB;
+require_once(__DIR__ . '/../../config.php');
 
-$idimagen = optional_param('idimagen', 0, PARAM_TEXT);
-$imagen = $DB->get_record('guacamole_images', ['id' => $idimagen]);
-$defaultdaystodelete = $imagen->defaultdaystodelete;
-$defaultminutestoshutdown = $imagen->defaultminutestoshutdown;
+require_login();
+if (isguestuser()) {
+    throw new moodle_exception('noguest');
+}
 
-echo "<script>";
-echo "document.getElementById(\"id_daystodelete\").value=" . $defaultdaystodelete . ";";
-echo "document.getElementById(\"id_minutestoshutdown\").value=" . $defaultminutestoshutdown . ";";
-echo "</script>";
+$idimagen = required_param('idimagen', PARAM_INT);
+$imagen = $DB->get_record('guacamole_images', ['id' => $idimagen], '*', MUST_EXIST);
+$defaultdaystodelete = (int) $imagen->defaultdaystodelete;
+$defaultminutestoshutdown = (int) $imagen->defaultminutestoshutdown;
+
+header('Content-Type: application/javascript; charset=utf-8');
+echo 'document.getElementById("id_daystodelete").value=' . $defaultdaystodelete . ';';
+echo 'document.getElementById("id_minutestoshutdown").value=' . $defaultminutestoshutdown . ';';

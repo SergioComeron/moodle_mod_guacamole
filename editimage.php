@@ -15,7 +15,7 @@
 // along with Moodle.  If not, see <http://www.gnu.org/licenses/>.
 
 /**
- * Script to let a user edit the properties of a particular RSS feed.
+ * Script to add or edit a guacamole disk image.
  *
  * @package    mod_guacamole
  * @copyright  2019 Sergio Comerón Sánchez-Paniagua <sergiocomeron@icloud.com>
@@ -24,8 +24,8 @@
 
 require_once(__DIR__ . '/../../config.php');
 require_once($CFG->libdir . '/formslib.php');
-require_once($CFG->libdir . '/simplepie/moodle_simplepie.php');
 require_once($CFG->dirroot . '/mod/guacamole/lib.php');
+require_once($CFG->dirroot . '/mod/guacamole/locallib.php');
 
 /**
  * Form for adding or editing a guacamole image record.
@@ -67,12 +67,13 @@ class image_edit_form extends moodleform {
 
         $mform->addElement('header', 'guacamoleeditimageheader', get_string('image', 'guacamole'));
         $mform->addElement('text', 'name', get_string('imagename', 'guacamole'));
-        $mform->setType('name', PARAM_RAW);
+        $mform->setType('name', PARAM_TEXT);
         $opciones = obtenerLaboratoriosName();
         $mform->addElement('select', 'guaidconnection', get_string('guacamoleinstance', 'guacamole'), $opciones);
+        $mform->setType('guaidconnection', PARAM_TEXT);
         $mform->addElement('advcheckbox', 'active', get_string('active', 'guacamole'));
         $mform->addElement('text', 'cloudimage', get_string('guacamoleimagename', 'guacamole'));
-        $mform->setType('cloudimage', PARAM_RAW);
+        $mform->setType('cloudimage', PARAM_TEXT);
         $mform->addElement('text', 'maxnuminstances', get_string('numberofinstances', 'guacamole'), 'size="2"');
         $mform->setDefault('maxnuminstances', $CFG->guacamole_default_max_connections);
         $mform->setType('maxnuminstances', PARAM_INT);
@@ -120,12 +121,13 @@ if ($courseid == SITEID) {
 }
 if ($courseid) {
     $course = $DB->get_record('course', ['id' => $courseid], '*', MUST_EXIST);
-    $PAGE->set_course($course);
-    $context = $PAGE->context;
+    require_login($course);
 } else {
-    $context = context_system::instance();
-    $PAGE->set_context($context);
+    require_login();
 }
+
+// Capability checks must run before any guacamole_images read or write.
+$context = guacamole_require_manage_images_access($courseid);
 
 $urlparams = ['imageid' => $imageid];
 if ($courseid) {
@@ -138,6 +140,7 @@ $manageimages = new moodle_url('/mod/guacamole/manageimages.php', $urlparams);
 
 $PAGE->set_url('/mod/guacamole/editimage.php', $urlparams);
 $PAGE->set_pagelayout('admin');
+$PAGE->set_context($context);
 
 if ($imageid) {
     $isadding = false;
@@ -146,25 +149,14 @@ if ($imageid) {
     $isadding = true;
     $imagerecord = new stdClass();
 }
-$manageimagescap = has_capability('mod/guacamole:manageimages', $context);
 
-$mform = new image_edit_form($PAGE->url, $isadding, $manageimages);
+$mform = new image_edit_form($PAGE->url, $isadding, true);
 $mform->set_data($imagerecord);
 
 if ($mform->is_cancelled()) {
     redirect($manageimages);
 } else if ($data = $mform->get_data()) {
-    if (!$manageimagescap) {
-        $data->shared = 0;
-    }
-
-    if ($isadding) {
-        $DB->insert_record('guacamole_images', $data);
-    } else {
-        $data->id = $imageid;
-        $DB->update_record('guacamole_images', $data);
-    }
-
+    guacamole_save_image($data, $context, $isadding ? 0 : $imageid);
     redirect($manageimages);
 } else {
     if ($isadding) {
@@ -178,7 +170,7 @@ if ($mform->is_cancelled()) {
 
     $PAGE->navbar->add(get_string('mod', 'guacamole'));
     $PAGE->navbar->add(get_string('pluginname', 'guacamole'));
-    $PAGE->navbar->add(get_string('manageimages', 'guacamole'), './manageimages.php');
+    $PAGE->navbar->add(get_string('manageimages', 'guacamole'), $manageimages);
     $PAGE->navbar->add($strtitle);
 
     echo $OUTPUT->header();

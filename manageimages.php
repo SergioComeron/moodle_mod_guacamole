@@ -15,7 +15,7 @@
 // along with Moodle.  If not, see <http://www.gnu.org/licenses/>.
 
 /**
- * Script to let a user manage their RSS feeds.
+ * Script to manage guacamole disk images.
  *
  * @package    mod_guacamole
  * @copyright  2019 Sergio Comerón Sánchez-Paniagua <sergiocomeron@icloud.com>
@@ -24,6 +24,7 @@
 
 require_once(__DIR__ . '/../../config.php');
 require_once($CFG->libdir . '/tablelib.php');
+require_once($CFG->dirroot . '/mod/guacamole/locallib.php');
 
 require_login();
 
@@ -36,29 +37,25 @@ if ($courseid == SITEID) {
 }
 if ($courseid) {
     $course = $DB->get_record('course', ['id' => $courseid], '*', MUST_EXIST);
-    $PAGE->set_course($course);
-    $context = $PAGE->context;
-} else {
-    $context = context_system::instance();
-    $PAGE->set_context($context);
+    require_login($course);
 }
 
+$context = guacamole_require_manage_images_access($courseid);
+
 $urlparams = [];
-$extraparams = '';
 if ($courseid) {
     $urlparams['courseid'] = $courseid;
-    $extraparams = '&courseid=' . $courseid;
 }
 if ($returnurl) {
     $urlparams['returnurl'] = $returnurl;
-    $extraparams = '&returnurl=' . $returnurl;
 }
 $baseurl = new moodle_url('/mod/guacamole/manageimages.php', $urlparams);
 $PAGE->set_url($baseurl);
+$PAGE->set_context($context);
 
-if ($deleteimageid && confirm_sesskey()) {
-    $DB->delete_records('guacamole_images', ['id' => $deleteimageid]);
-
+if ($deleteimageid) {
+    require_sesskey();
+    guacamole_delete_image($deleteimageid, $context, sesskey());
     redirect($PAGE->url, get_string('imagedeleted', 'guacamole'));
 }
 
@@ -79,22 +76,27 @@ echo $OUTPUT->header();
 $table = new flexible_table('guacamole-display-images');
 
 $table->define_columns(['images', 'actions']);
-$table->define_headers(["Images", get_string('actions', 'moodle')]);
+$table->define_headers([get_string('image', 'guacamole'), get_string('actions', 'moodle')]);
 $table->define_baseurl($baseurl);
 
 $table->setup();
 
 foreach ($images as $image) {
-    $imagename = $image->name;
+    $imageinfo = '<div class="title">' . guacamole_format_image_name($image->name) . '</div>';
 
-    $imageinfo = '<div class="title">' . $imagename . '</div>';
-
-    $editurl = new moodle_url('/mod/guacamole/editimage.php?imageid=' . $image->id . $extraparams);
+    $editurl = new moodle_url('/mod/guacamole/editimage.php', array_merge($urlparams, ['imageid' => $image->id]));
     $editaction = $OUTPUT->action_icon($editurl, new pix_icon('t/edit', get_string('edit')));
 
-    $deleteurl = new moodle_url('/mod/guacamole/manageimages.php?deleteimageid=' . $image->id . '&sesskey=' . sesskey() . $extraparams);
+    $deleteurl = new moodle_url('/mod/guacamole/manageimages.php', array_merge($urlparams, [
+        'deleteimageid' => $image->id,
+        'sesskey' => sesskey(),
+    ]));
     $deleteicon = new pix_icon('t/delete', get_string('delete'));
-    $deleteaction = $OUTPUT->action_icon($deleteurl, $deleteicon, new confirm_action(get_string('deleteimageconfirm', 'guacamole')));
+    $deleteaction = $OUTPUT->action_icon(
+        $deleteurl,
+        $deleteicon,
+        new confirm_action(get_string('deleteimageconfirm', 'guacamole'))
+    );
 
     $imageicons = $editaction . ' ' . $deleteaction;
 
@@ -103,8 +105,8 @@ foreach ($images as $image) {
 
 $table->print_html();
 
-$url = $CFG->wwwroot . '/mod/guacamole/editimage.php?' . substr($extraparams, 1);
-echo '<div class="actionbuttons">' . $OUTPUT->single_button($url, get_string('addnewimage', 'guacamole'), 'get') . '</div>';
+$addurl = new moodle_url('/mod/guacamole/editimage.php', $urlparams);
+echo '<div class="actionbuttons">' . $OUTPUT->single_button($addurl, get_string('addnewimage', 'guacamole'), 'get') . '</div>';
 
 if ($returnurl) {
     echo '<div class="backlink">' . html_writer::link($returnurl, get_string('back')) . '</div>';
