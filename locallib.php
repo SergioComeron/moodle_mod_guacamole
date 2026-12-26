@@ -514,3 +514,115 @@ function guacamole_update_calendar(stdClass $guacamole, $cmid) {
     }
     return true;
 }
+
+/**
+ * Requires a logged-in user with permission to manage guacamole images.
+ *
+ * When a course id is provided, login is required in that course context.
+ * Otherwise the system context is used. The capability check runs before
+ * callers read or write guacamole_images.
+ *
+ * @param int $courseid Course id, SITEID, or 0 for system context.
+ * @return context Context used for the capability check.
+ */
+function guacamole_require_manage_images_access(int $courseid = 0): context {
+    global $DB, $PAGE;
+
+    if ($courseid === SITEID) {
+        $courseid = 0;
+    }
+
+    if ($courseid) {
+        $course = $DB->get_record('course', ['id' => $courseid], '*', MUST_EXIST);
+        require_login($course);
+        $PAGE->set_course($course);
+        $context = context_course::instance($course->id);
+    } else {
+        require_login();
+        $context = context_system::instance();
+        $PAGE->set_context($context);
+    }
+
+    require_capability('mod/guacamole:manageimages', $context);
+
+    return $context;
+}
+
+/**
+ * Builds a sanitised guacamole_images record from submitted form data.
+ *
+ * @param stdClass $data Form data.
+ * @return stdClass Record ready to insert or update.
+ */
+function guacamole_prepare_image_record(stdClass $data): stdClass {
+    $record = new stdClass();
+    $record->name = clean_param($data->name ?? '', PARAM_TEXT);
+    $record->guaidconnection = clean_param((string) ($data->guaidconnection ?? ''), PARAM_TEXT);
+    $record->cloudimage = clean_param($data->cloudimage ?? '', PARAM_TEXT);
+    $record->active = empty($data->active) ? 0 : 1;
+    $record->maxnuminstances = (int) ($data->maxnuminstances ?? 0);
+    $record->defaultminutestoshutdown = (int) ($data->defaultminutestoshutdown ?? 0);
+    $record->defaultdaystodelete = (int) ($data->defaultdaystodelete ?? 0);
+
+    return $record;
+}
+
+/**
+ * Inserts or updates a guacamole image after checking capability.
+ *
+ * @param stdClass $data Form data.
+ * @param context $context Context for the capability check.
+ * @param int $imageid Existing image id, or 0 to insert.
+ * @return int Saved image id.
+ */
+function guacamole_save_image(stdClass $data, context $context, int $imageid = 0): int {
+    global $DB;
+
+    require_capability('mod/guacamole:manageimages', $context);
+
+    $record = guacamole_prepare_image_record($data);
+
+    if ($imageid) {
+        $DB->get_record('guacamole_images', ['id' => $imageid], 'id', MUST_EXIST);
+        $record->id = $imageid;
+        $DB->update_record('guacamole_images', $record);
+        return $imageid;
+    }
+
+    return (int) $DB->insert_record('guacamole_images', $record);
+}
+
+/**
+ * Deletes a guacamole image after checking capability and sesskey.
+ *
+ * @param int $imageid Image id to delete.
+ * @param context $context Context for the capability check.
+ * @param string|null $sesskey Session key, or null to read it from the request.
+ */
+function guacamole_delete_image(int $imageid, context $context, ?string $sesskey = null): void {
+    global $DB;
+
+    require_capability('mod/guacamole:manageimages', $context);
+
+    if ($sesskey === null || $sesskey === '') {
+        require_sesskey();
+    } else if (!confirm_sesskey($sesskey)) {
+        throw new moodle_exception('invalidsesskey');
+    }
+
+    if ($imageid <= 0) {
+        throw new moodle_exception('invalidrecord', 'error');
+    }
+
+    $DB->delete_records('guacamole_images', ['id' => $imageid]);
+}
+
+/**
+ * Escapes an image name for HTML output.
+ *
+ * @param string|null $name Image name.
+ * @return string Escaped name.
+ */
+function guacamole_format_image_name(?string $name): string {
+    return s((string) $name);
+}

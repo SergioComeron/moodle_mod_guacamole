@@ -37,7 +37,8 @@ $baseurl = new moodle_url('/mod/guacamole/showimages.php');
 $PAGE->set_url($baseurl);
 $PAGE->set_context($context);
 
-if ($deletecomputerid && confirm_sesskey()) {
+if ($deletecomputerid) {
+    require_sesskey();
     $guacamolecomputer = $DB->get_record('guacamole_computers', ['id' => $deletecomputerid]);
     if ($guacamolecomputer) {
         if (!empty($guacamolecomputer->guaidconnection)) {
