@@ -63,10 +63,6 @@ $PAGE->set_title(format_string($guacamole->name));
 $PAGE->set_heading(format_string($course->fullname));
 
 echo $OUTPUT->header();
-echo $OUTPUT->heading(format_string($guacamole->name));
-if ($guacamole->intro) {
-    echo $OUTPUT->box(format_module_intro('guacamole', $guacamole, $cm->id), 'generalbox mod_introbox', 'guacamoleintro');
-}
 
 $imageid = $guacamole->imageid;
 $userid = $USER->id;
