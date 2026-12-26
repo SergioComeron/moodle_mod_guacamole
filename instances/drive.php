@@ -27,7 +27,7 @@ require_once(dirname(dirname(dirname(dirname(__FILE__)))) . '/config.php');
 require_login();
 require_capability('moodle/site:config', context_system::instance());
 
-require_once($CFG->dirroot . '/mod/guacamole/instances/google-api-php-client-2.2.1/vendor/autoload.php');
+require_once($CFG->dirroot . '/mod/guacamole/instances/google-api-php-client/vendor/autoload.php');
 
 /**
  * Uploads the JSON service-account key file to the Moodle temp directory.

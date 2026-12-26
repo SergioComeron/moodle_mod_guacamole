@@ -49,7 +49,7 @@ jobs:
 
       - name: Check PHP syntax
         if: steps.tagcheck.outputs.EXISTS == 'false'
-        run: find . -name "*.php" -not -path "./.git/*" -not -path "./instances/google-api-php-client-2.2.1/*" | xargs -I{} php -l {}
+        run: find . -name "*.php" -not -path "./.git/*" -not -path "./instances/google-api-php-client/*" | xargs -I{} php -l {}
 
       - name: Create plugin zip
         if: steps.tagcheck.outputs.EXISTS == 'false'
