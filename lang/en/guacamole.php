@@ -94,6 +94,7 @@ $string['modulename'] = 'Guacamole';
 $string['modulename_help'] = 'Use the guacamole module for virtual lab';
 $string['modulenameplural'] = 'Guacamoles';
 $string['noavailable'] = 'You can not create and start your machine now because we have reached the maximum allowed for machines like this. This is because there are other students who are now using them. Check back later to see if resources have already been released. Sorry for the disturbances.';
+$string['noidcusername'] = 'This account has no Entra ID username, so the virtual machine cannot be opened.';
 $string['notice'] = 'Notice';
 $string['numberfreelab'] = 'Number of free laboratories: ';
 $string['numberofinstances'] = 'Default max number of instances';
@@ -133,6 +134,10 @@ $string['templatesgroup'] = 'Templates group';
 $string['templatesgroupex'] = 'Group where are the templates';
 $string['trylater'] = 'You cannot start your machine. Please refresh the previous tab and try again later';
 $string['username'] = 'Guacamole user name';
+$string['usernamesource'] = 'Guacamole username source';
+$string['usernamesource_desc'] = 'Choose which identifier is used as the Guacamole account name for each Moodle user. Moodle username keeps the current behaviour. Entra ID uses the OpenID Connect username stored by the auth_oidc plugin.';
+$string['usernamesourceoidc'] = 'Entra ID / OpenID Connect username (auth_oidc)';
+$string['usernamesourceusername'] = 'Moodle username';
 $string['userpass'] = 'Guacamole user pass';
 
 

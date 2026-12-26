@@ -29,6 +29,16 @@ if ($ADMIN->fulltree) {
 
     $settings->add(new admin_setting_configtext('guacamole_user', get_string('username', 'guacamole'), get_string('username', 'guacamole'), null));
     $settings->add(new admin_setting_configpasswordunmask('guacamole_password', get_string('userpass', 'guacamole'), get_string('userpass', 'guacamole'), null));
+    $settings->add(new admin_setting_configselect(
+        'guacamole_username_source',
+        get_string('usernamesource', 'guacamole'),
+        get_string('usernamesource_desc', 'guacamole'),
+        'username',
+        [
+            'username' => get_string('usernamesourceusername', 'guacamole'),
+            'oidc' => get_string('usernamesourceoidc', 'guacamole'),
+        ]
+    ));
     $settings->add(new admin_setting_configtext('guacamole_project_cloud', get_string('projectcloud', 'guacamole'), get_string('projectcloudex', 'guacamole'), null));
     $settings->add(new admin_setting_configtext('guacamole_domain', get_string('domainserver', 'guacamole'), get_string('domainserverex', 'guacamole'), null));
     $settings->add(new admin_setting_configtext(

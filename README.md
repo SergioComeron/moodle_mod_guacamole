@@ -49,6 +49,7 @@ Go to *Site administration > Plugins > Activity modules > Guacamole*:
 | Setting | Description | Default |
 |---|---|---|
 | Guacamole user name / Guacamole user pass | Account used to talk to the Guacamole server | — |
+| Guacamole username source | Moodle username, or Entra ID / OpenID Connect username from `auth_oidc` | Moodle username |
 | Guacamole domain server | Domain of the Guacamole backend | — |
 | Cloud project | Google Cloud project name | — |
 | Zone cloud project | Compute Engine zone | `europe-west1-b` |
