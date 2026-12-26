@@ -31,7 +31,7 @@ require_once(dirname(__FILE__) . '/locallib.php');
 require_once(__DIR__ . '/instances/lib.php');
 
 
-global $USER;
+global $USER, $CFG;
 
 $id = optional_param('id', 0, PARAM_INT);
 $n  = optional_param('n', 0, PARAM_INT);
@@ -61,159 +61,38 @@ $event->trigger();
 $PAGE->set_url('/mod/guacamole/view.php', ['id' => $cm->id]);
 $PAGE->set_title(format_string($guacamole->name));
 $PAGE->set_heading(format_string($course->fullname));
-echo "<link rel=\"stylesheet\" type=\"text/css\" href=\"./styles.css\" media=\"screen\" />";
 
 echo $OUTPUT->header();
-echo $OUTPUT->heading(format_string($guacamole->name));
-if ($guacamole->intro) {
-    echo $OUTPUT->box(format_module_intro('guacamole', $guacamole, $cm->id), 'generalbox mod_introbox', 'guacamoleintro');
-}
 
 $imageid = $guacamole->imageid;
 $userid = $USER->id;
 
-$guacamoleimage = $DB->get_record('guacamole_images', ['id' => $imageid]);
+$guacamoleimage = $DB->get_record('guacamole_images', ['id' => $imageid], '*', MUST_EXIST);
 $instancesavailables = $guacamoleimage->maxnuminstances - getComputersUsed($imageid);
-$guacamolecomputer = null;
-$url = null;
-$urlant = null;
 $computerstarted = computerStartedByUser($userid, $imageid);
-if ($computerstarted != null) {
-    // Su máquina ya se está ejecutando
-    if ($computerstarted->state != 'deleting') {
-        $imageidant = $computerstarted;
-        echo "<div id=\"box\" style=\"border-style:solid; border-width: 1px; padding: 10px; border: 1px solid Gainsboro; border-radius: 5px; line-height: 0.7;\">";
-        $datetimeformat = 'd-m-Y H:i:s';
-        $hourtimeformat = 'H:i:s';
-        $datec = new \DateTime();
-        $datec->setTimestamp($computerstarted->timecreated);
-        echo "<p><b>" . get_string('datecreation', 'guacamole') . "</b>: " . $datec->format($datetimeformat) . "</p>";
-        $dateu = new \DateTime();
-        $dateu->setTimestamp($computerstarted->timelaststart);
-        $datep = new \DateTime();
-        $datep->setTimestamp($computerstarted->timetodelete);
-        echo "<p><b>" . get_string('laststart', 'guacamole') . "</b>: " . $dateu->format($datetimeformat) . "</p>";
-        echo "<p><b>" . get_string('datetodelete', 'guacamole') . "</b>: " . $datep->format($datetimeformat) . "</p>";
-        echo "<p><b>" . get_string('imagename', 'guacamole') . "</b>: " . s($computerstarted->cloudimage) . "</p>";
-        echo "<p><b>" . get_string('state', 'guacamole') . "</b>: " . s($computerstarted->state) . "</p>";
-        $guacamolecomputer = $computerstarted;
-        $imageid = $guacamolecomputer->imageid;
-        $url = './instances/start.php?img=' . $imageid . '&usr=' . $userid . '&id=' . $id . '&gu=' . $guacamole->id . '&comp=' . $guacamolecomputer->id;
-        echo "<button type=\"button\" class=\"btn btn-primary button\" data-url=\"" . s($url) . "\">";
-        echo get_string('openvirtualmachine', 'guacamole') . "</button>";
-        echo "</div>";
-    } else {
-        // La máquina se está borrando
-        echo "<div class=\"alert alert-danger\" role=\"alert\">";
-        echo "<p>" . get_string('ondeleting', 'guacamole') . "</p>";
-        echo "</div>";
-    }
-} else {
-    if ($instancesavailables > 0) {
-        $guacamolecomputer = $DB->get_record('guacamole_computers', ['userid' => $USER->id, 'imageid' => $guacamoleimage->id]);
-        if ($guacamolecomputer == null) {
-            // NO hay ninguna creada
-            if ($guacamoleimage->active == 1) {
-                $url = './instances/start.php?img=' . $imageid . '&usr=' . $userid . '&id=' . $id . '&gu=' . $guacamole->id . '&comp=0';
-                echo "<button type=\"button\" class=\"btn btn-primary button\" data-url=\"" . s($url) . "\">";
-                echo get_string('createandstart', 'guacamole') . "</button>";
-            } else {
-                echo "<div class=\"alert alert-danger\" role=\"alert\">";
-                echo get_string('machinedesactivated', 'guacamole');
-                echo "</div>";
-            }
-        } else {
-            // Hay una creada
-            if ($guacamolecomputer->state != 'deleting') {
-                if ($guacamoleimage->active == 1) {
-                    if ($guacamoleimage->cloudimage == $guacamolecomputer->cloudimage) {
-                        echo "<div id=\"box\" style=\"border-style:solid; border-width: 1px; padding: 10px; border: 1px solid Gainsboro; border-radius: 5px; line-height: 0.7;\">";
-                        $datetimeformat = 'd-m-Y H:i:s';
-                        $hourtimeformat = 'H:i:s';
-                        $datec = new \DateTime();
-                        $datec->setTimestamp($guacamolecomputer->timecreated);
-                        echo "<p><b>" . get_string('datecreation', 'guacamole') . "</b>: " . $datec->format($datetimeformat) . "</p>";
-                        $timedesconection = fechaDesconexion($guacamolecomputer->cloudimage . '-' . $guacamolecomputer->imageid . '-' . $guacamolecomputer->userid);
-                        $dateu = new \DateTime();
-                        $dateu->setTimestamp($guacamolecomputer->timelaststart);
-                        echo "<p><b>" . get_string('laststart', 'guacamole') . "</b>: " . $dateu->format($datetimeformat) . "</p>";
-                        $dates = new \DateTime();
-                        $dates->setTimestamp($guacamolecomputer->timetodelete);
-                        echo "<p><b>" . get_string('datetodelete', 'guacamole') . "</b>: " . $dates->format($datetimeformat) . "</p>";
-                        echo "<p><b>" . get_string('imagename', 'guacamole') . "</b>: " . s($guacamolecomputer->cloudimage) . "</p>";
-                        echo "<p><b>" . get_string('state', 'guacamole') . "</b>: " . s($guacamolecomputer->state) . "</p>";
-
-                        $url = './instances/start.php?img=' . $imageid . '&usr=' . $userid . '&id=' . $id . '&gu=' . $guacamole->id . '&comp=' . $guacamolecomputer->id;
-                        echo "<button type=\"button\" class=\"btn btn-primary button\" data-url=\"" . s($url) . "\">";
-                        echo get_string('start', 'guacamole') . "</button>";
-                        echo "</div>";
-                    } else {
-                        // las cloudimage son distintas
-                        echo "<div id=\"box\" style=\"border-style:solid; border-width: 1px; padding: 10px; border: 1px solid Gainsboro; border-radius: 5px; line-height: 0.7;\">";
-                        $datetimeformat = 'd-m-Y H:i:s';
-                        $hourtimeformat = 'H:i:s';
-                        $datec = new \DateTime();
-                        $datec->setTimestamp($guacamolecomputer->timecreated);
-                        echo "<p><b>" . get_string('datecreation', 'guacamole') . "</b>: " . $datec->format($datetimeformat) . "</p>";
-                        $timedesconection = fechaDesconexion($guacamolecomputer->cloudimage . '-' . $guacamolecomputer->imageid . '-' . $guacamolecomputer->userid);
-                        $datep = new \DateTime();
-                        $datep->setTimestamp($timedesconection + $guacamolecomputer->minutestoshutdown * 60);
-                        echo "<td class=\"text-center\">" . get_string('laststart', 'guacamole') . ": " . $datep->format($hourtimeformat) . "</p>";
-                        $dates = new \DateTime();
-                        $dates->setTimestamp($guacamolecomputer->timetodelete);
-                        echo "<p><b>" . get_string('datetodelete', 'guacamole') . "</b>: " . $dates->format($datetimeformat) . "</p>";
-                        echo "<p><b>" . get_string('imagename', 'guacamole') . "</b>: " . s($guacamolecomputer->cloudimage) . "</p>";
-                        echo "<p><b>" . get_string('state', 'guacamole') . "</b>: " . s($guacamolecomputer->state) . "</p>";
-
-                        $url = './instances/start.php?img=' . $imageid . '&usr=' . $userid . '&id=' . $id . '&gu=' . $guacamole->id . '&comp=' . $guacamolecomputer->id;
-                        echo "<button type=\"button\" class=\"btn btn-primary button\" data-url=\"" . s($url) . "\">";
-                        echo get_string('start', 'guacamole') . "</button>";
-                        echo "</div>";
-
-                        echo "<br><br>";
-                        echo "<div id=\"box2\" style=\"border-style:solid; border-width: 1px; padding: 10px; border: 1px solid Gainsboro; border-radius: 5px;\">";
-                        echo "<div class=\"alert alert-danger\" role=\"alert\">";
-                        echo "<h4 class=\"alert-heading\">" . get_string('notice', 'guacamole') . "</h4>";
-                        echo "<p>" . get_string('machinenewbaseimage', 'guacamole') . "</p>";
-                        echo "<hr>";
-                        echo "<p class\"mb-0\">" . get_string('youcandeleteifyouwish', 'guacamole') . "</p>";
-                        echo "</div>";
-
-                        $urlant = './instances/start.php?img=' . $imageid . '&usr=' . $userid . '&id=' . $id . '&gu=' . $guacamole->id . '&comp=0';
-                        echo "<button type=\"button\" class=\"btn btn-primary button2\" data-url=\"" . s($urlant) . "\">";
-                        echo get_string('createnewdeleting', 'guacamole') . "</button>";
-                        echo "</div>";
-                    }
-                } else {
-                    echo "<div class=\"alert alert-danger\" role=\"alert\">";
-                    echo get_string('machinedesactivated', 'guacamole');
-                    echo "</div>";
-                }
-            } else {
-                // La máquina se está borrando
-                echo "<div class=\"alert alert-danger\" role=\"alert\">";
-                echo get_string('ondeleting', 'guacamole');
-                echo "</div>";
-            }
-        }
-    } else {
-        // No se puede crear, máximo alcanzado
-        echo "<div class=\"alert alert-danger\" role=\"alert\">";
-        echo get_string('noavailable', 'guacamole');
-        echo "</div>";
-    }
+$guacamolecomputer = $DB->get_record('guacamole_computers', [
+    'userid' => $userid,
+    'imageid' => $guacamoleimage->id,
+]);
+if ($guacamolecomputer === false) {
+    $guacamolecomputer = null;
 }
-echo "<br>";
-echo "<br>";
-echo "<h2>" . get_string('help', 'moodle') . "</h2>";
-echo $CFG->guacamole_help;
 
-if (!empty($url) || !empty($urlant)) {
-    echo '<div id="guacamole-view-open-notice" class="d-none">';
-    echo '<div class="alert alert-danger" role="alert">' . get_string('openinnewtab', 'guacamole');
-    echo '<button type="button" class="close" data-dismiss="alert" aria-label="Close">';
-    echo '<span aria-hidden="true">&times;</span></button></div>' . $CFG->guacamole_help;
-    echo '</div>';
+$viewpage = new \mod_guacamole\output\view_page(
+    $guacamole,
+    $cm,
+    $guacamoleimage,
+    $guacamolecomputer,
+    $computerstarted,
+    (int) $instancesavailables,
+    (int) $userid,
+    (string) ($CFG->guacamole_help ?? '')
+);
+
+$renderer = $PAGE->get_renderer('mod_guacamole');
+echo $renderer->render($viewpage);
+
+if ($viewpage->has_action_buttons()) {
     $PAGE->requires->js_call_amd('mod_guacamole/view', 'init');
 }
 
