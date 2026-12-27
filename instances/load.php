@@ -189,32 +189,33 @@ try {
         // Insert already boots the new VM. Do not wait for existInstance() and do
         // not call startinstance(); status.php polls until RUNNING.
         $isnew = true;
-        $waitsecs = max(1, (int) $CFG->guacamole_seconds_wait);
         $guacamolecomputer = $DB->get_record('guacamole_computers', ['id' => $guacamolecomputer->id], '*', MUST_EXIST);
         $guacamolecomputer->state = 'loading';
         $guacamolecomputer->timelaststart = time();
         $DB->update_record('guacamole_computers', $guacamolecomputer);
+        $waitsecs = max(1, guacamole_guest_os_wait_secs($guacamolecomputer));
     } else {
         if ($oldstate !== 'loading') {
             $gcpstatus = getInstanceStatus($computername);
         }
 
-        // Determine wait time: new VM needs full wait, restart half, already running = 0.
+        // Determine wait time: new VM needs full wait, restart half, already started = 0.
         $instanceexists = ($gcpstatus !== '');
         $isnew = ($oldstate === 'stopped' && !$instanceexists);
-        if ($oldstate === 'started' || $recovery === 'enter') {
+        $guacamolecomputer = $DB->get_record('guacamole_computers', ['id' => $guacamolecomputer->id], '*', MUST_EXIST);
+        if ($oldstate === 'started' && $gcpstatus === 'RUNNING') {
             $waitsecs = 0;
-        } else if ($isnew) {
-            $waitsecs = (int) $CFG->guacamole_seconds_wait;
         } else {
-            $waitsecs = (int) ($CFG->guacamole_seconds_wait / 2);
+            $waitsecs = guacamole_guest_os_wait_secs($guacamolecomputer);
         }
 
-        if ($recovery === 'enter' || $gcpstatus === 'RUNNING') {
-            guacamole_mark_computer_started($guacamolecomputer);
+        if ($oldstate === 'started' && $gcpstatus === 'RUNNING') {
+            // Already started and GCP still reports RUNNING: start.php can redirect at once.
             $waitsecs = 0;
-        } else if ($recovery === 'poll') {
-            // VM is already coming up. Resume status.php polling without a second start.
+        } else if ($recovery === 'enter' || $recovery === 'poll' || $gcpstatus === 'RUNNING') {
+            // Keep loading until status.php confirms RUNNING and the guest-OS wait.
+            // status.php is the single source of truth, including when view.php polls
+            // after the start tab was closed.
             $guacamolecomputer->state = 'loading';
             $DB->update_record('guacamole_computers', $guacamolecomputer);
             if ($waitsecs <= 0) {
@@ -228,7 +229,7 @@ try {
                 // skip verification.
                 $guacamolecomputer->state = 'loading';
                 $DB->update_record('guacamole_computers', $guacamolecomputer);
-                $waitsecs = (int) ($CFG->guacamole_seconds_wait / 2);
+                $waitsecs = guacamole_guest_os_wait_secs($guacamolecomputer);
             }
 
             if ($needstart) {
@@ -266,19 +267,19 @@ try {
                     $str  = $guaidconnection . "\0" . $type . "\0" . $database;
                     $urlg = $CFG->guacamole_domain . '/guacamole/#/client/' . base64_encode($str);
                     $isnew = true;
-                    $waitsecs = (int) $CFG->guacamole_seconds_wait;
+                    $waitsecs = guacamole_guest_os_wait_secs($guacamolecomputer);
                 }
 
                 // Leave the computer in loading and return immediately. start.php polls
-                // instances/status.php until GCP reports RUNNING, so this request does
-                // not block on the RUNNING wait. waitSecs remains the separate
-                // Guacamole/guest-OS readiness delay applied after RUNNING.
+                // instances/status.php until GCP reports RUNNING and the guest-OS wait
+                // measured from timelaststart has elapsed.
                 $guacamolecomputer = $DB->get_record('guacamole_computers', ['id' => $guacamolecomputer->id], '*', MUST_EXIST);
                 $guacamolecomputer->state = 'loading';
                 if (!$preservestart) {
                     $guacamolecomputer->timelaststart = time();
                 }
                 $DB->update_record('guacamole_computers', $guacamolecomputer);
+                $waitsecs = guacamole_guest_os_wait_secs($guacamolecomputer);
                 if ($waitsecs <= 0) {
                     // Start.php only polls status.php when waitSecs > 0.
                     $waitsecs = 1;

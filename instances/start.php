@@ -152,8 +152,8 @@ if ($stateblocked) {
     $waittime  = (int)($CFG->guacamole_seconds_wait ?? 30);
     $readymsg  = get_string('vm_ready', 'guacamole');
     $timeoutmsg = get_string('vm_starttimeout', 'guacamole', 'UNKNOWN');
-    // Client safeguard slightly above the server timeout so status.php can fail first.
-    $polltimeoutms = (GUACAMOLE_RUNNING_TIMEOUT_SECS + 30) * 1000;
+    // Client safeguard covering the GCP RUNNING wait, the guest-OS wait, and a buffer.
+    $polltimeoutms = guacamole_status_poll_timeout_ms();
 
     echo '<script>';
     echo 'var bar=document.getElementById("bar");';
@@ -163,6 +163,7 @@ if ($stateblocked) {
     echo 'var progress=0;';
     echo 'var waitSecs=0;'; // Overridden by load.php response.
     echo 'var pollStarted=0;';
+    echo 'var guestWaitStarted=0;';
     echo 'var pollTimeoutMs=' . (int) $polltimeoutms . ';';
     echo 'var msgRestarting=' . json_encode($restarting) . ';';
     echo 'var msgTimeout=' . json_encode($timeoutmsg) . ';';
@@ -198,28 +199,24 @@ if ($stateblocked) {
     echo '    .then(function(r){return r.json();})';
     echo '    .then(function(d){';
     echo '      if(d.error){showError(d.error);return;}';
-    echo '      if(d.message){setProgress(Math.min(progress+3,92),d.message);}';
     echo '      if(d.ready){';
-    echo '        setProgress(92,' . json_encode($readymsg) . ');';
-    echo '        startCountdown();';
-    echo '      } else if(pollTimedOut()){showError(msgTimeout);}';
+    echo '        setProgress(100,' . json_encode($readymsg) . ');';
+    echo '        setTimeout(function(){document.location.href=urlG;},400);';
+    echo '        return;';
+    echo '      }';
+    echo '      if(d.status==="RUNNING"){';
+    echo '        if(!guestWaitStarted){guestWaitStarted=Date.now();}';
+    echo '        var waitMs=Math.max(waitSecs,1)*1000;';
+    echo '        var frac=Math.min(1,(Date.now()-guestWaitStarted)/waitMs);';
+    echo '        setProgress(Math.min(92+frac*7,99),d.message||' . json_encode($readymsg) . ');';
+    echo '      } else if(d.message){setProgress(Math.min(progress+3,92),d.message);}';
+    echo '      if(pollTimedOut()){showError(msgTimeout);}';
     echo '      else{setTimeout(pollStatus,5000);}';
     echo '    })';
     echo '    .catch(function(){';
     echo '      if(pollTimedOut()){showError(msgTimeout);}';
     echo '      else{setTimeout(pollStatus,5000);}';
     echo '    });';
-    echo '}';
-
-    echo 'function startCountdown(){';
-    echo '  if(!waitSecs){setProgress(100);document.location.href=urlG;return;}';
-    echo '  var remaining=waitSecs;';
-    echo '  var step=8/waitSecs;'; // fill from 92% to 100% over waitSecs seconds.
-    echo '  var cd=setInterval(function(){';
-    echo '    remaining--;';
-    echo '    setProgress(Math.min(progress+step));';
-    echo '    if(remaining<=0){clearInterval(cd);document.location.href=urlG;}';
-    echo '  },1000);';
     echo '}';
 
     echo 'var loadParams=new URLSearchParams(' . $params . ');';
