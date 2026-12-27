@@ -50,6 +50,9 @@ if ($gu && $gu !== (int) $cm->instance) {
 
 $PAGE->set_url('/mod/guacamole/start.php');
 
+// Release the session lock before long-running GCP and Guacamole API calls.
+\core\session\manager::write_close();
+
 // createInstance() blocks waiting for GCP disk+VM operations (can take minutes).
 set_time_limit(0);
 
