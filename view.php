@@ -92,7 +92,7 @@ $viewpage = new \mod_guacamole\output\view_page(
 $renderer = $PAGE->get_renderer('mod_guacamole');
 echo $renderer->render($viewpage);
 
-if ($viewpage->has_action_buttons()) {
+if ($viewpage->needs_javascript()) {
     $PAGE->requires->js_call_amd('mod_guacamole/view', 'init');
 }
 

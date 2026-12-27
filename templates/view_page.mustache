@@ -44,6 +44,8 @@
     * helptitle
     * helphtml
     * hasactions
+    * shouldpoll
+    * poll
     * openinnewtab
     * closelabel
 
@@ -59,6 +61,7 @@
         "hasoutdated": false,
         "hashelp": false,
         "hasactions": true,
+        "shouldpoll": false,
         "openinnewtab": "The virtual machine is open in a new tab",
         "closelabel": "Close"
     }
@@ -81,9 +84,19 @@
                         <dd class="col-12 col-md-7">{{value}}</dd>
                     {{/machine.rows}}
                 </dl>
-                <button type="button" class="btn btn-primary btn-lg button mt-3" data-url="{{machine.buttonurl}}">
-                    {{machine.buttonlabel}}
-                </button>
+                {{#machine.hasbutton}}
+                    <button type="button" class="btn btn-primary btn-lg button mt-3" data-url="{{machine.buttonurl}}">
+                        {{machine.buttonlabel}}
+                    </button>
+                {{/machine.hasbutton}}
+                {{#machine.hasstatus}}
+                    <div class="alert {{machine.statusalertclass}} mb-0 mt-3 d-flex align-items-center" role="alert">
+                        {{#machine.hasspinner}}
+                            <span class="spinner-border spinner-border-sm me-2 mr-2" role="status" aria-hidden="true"></span>
+                        {{/machine.hasspinner}}
+                        <span>{{machine.statusmessage}}</span>
+                    </div>
+                {{/machine.hasstatus}}
             </div>
         </div>
     {{/hasmachine}}
@@ -119,6 +132,17 @@
             <div>{{{helphtml}}}</div>
         </div>
     {{/hashelp}}
+
+    {{#shouldpoll}}
+        <div id="guacamole-view-status-poll" class="d-none"
+             data-statusurl="{{poll.statusurl}}"
+             data-cmid="{{poll.cmid}}"
+             data-imageid="{{poll.imageid}}"
+             data-userid="{{poll.userid}}"
+             data-sesskey="{{poll.sesskey}}"
+             data-intervalms="{{poll.intervalms}}"
+             data-timeoutms="{{poll.timeoutms}}"></div>
+    {{/shouldpoll}}
 
     {{#hasactions}}
         <div id="guacamole-view-open-notice" class="d-none">

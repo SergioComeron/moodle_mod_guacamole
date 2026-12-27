@@ -109,6 +109,25 @@ class view_page implements renderable, templatable {
     }
 
     /**
+     * Whether the page should poll instances/status.php until the VM is ready.
+     *
+     * @return bool
+     */
+    public function should_poll_status(): bool {
+        $data = $this->export_for_template_data();
+        return !empty($data['shouldpoll']);
+    }
+
+    /**
+     * Whether view.php should load the AMD module for buttons or status polling.
+     *
+     * @return bool
+     */
+    public function needs_javascript(): bool {
+        return $this->has_action_buttons() || $this->should_poll_status();
+    }
+
+    /**
      * Export this data so it can be used as the context for a mustache template.
      *
      * @param renderer_base $output The renderer.
@@ -142,6 +161,8 @@ class view_page implements renderable, templatable {
             'helptitle' => get_string('help', 'guacamole'),
             'helphtml' => $helphtml,
             'hasactions' => false,
+            'shouldpoll' => false,
+            'poll' => null,
             'openinnewtab' => get_string('openinnewtab', 'guacamole'),
             'closelabel' => get_string('closebuttontitle', 'moodle'),
         ];
@@ -151,7 +172,8 @@ class view_page implements renderable, templatable {
             $context['machine'] = $this->export_machine(
                 $this->startedcomputer,
                 get_string('openvirtualmachine', 'guacamole'),
-                (int) $this->startedcomputer->id
+                (int) $this->startedcomputer->id,
+                true
             );
             $context['hasactions'] = true;
             return $context;
@@ -159,6 +181,20 @@ class view_page implements renderable, templatable {
 
         if ($this->startedcomputer !== null && $this->startedcomputer->state === 'deleting') {
             return $this->with_alert($context, get_string('ondeleting', 'guacamole'), 'alert-warning');
+        }
+
+        // The started-computer lookup only returns a started row, so creating,
+        // loading and shutdown must be handled from $this->computer before slot checks.
+        if ($this->computer !== null && $this->computer->state === 'deleting') {
+            return $this->with_alert($context, get_string('ondeleting', 'guacamole'), 'alert-warning');
+        }
+
+        if ($this->computer !== null && in_array($this->computer->state, ['creating', 'loading'], true)) {
+            return $this->export_transitional_state($context, $this->computer);
+        }
+
+        if ($this->computer !== null && $this->computer->state === 'shutdown') {
+            return $this->export_transitional_state($context, $this->computer);
         }
 
         if ($this->instancesavailable <= 0) {
@@ -179,10 +215,6 @@ class view_page implements renderable, templatable {
             return $this->with_alert($context, get_string('machinedesactivated', 'guacamole'), 'alert-danger');
         }
 
-        if ($this->computer->state === 'deleting') {
-            return $this->with_alert($context, get_string('ondeleting', 'guacamole'), 'alert-warning');
-        }
-
         if ((int) $this->image->active !== 1) {
             return $this->with_alert($context, get_string('machinedesactivated', 'guacamole'), 'alert-danger');
         }
@@ -191,7 +223,8 @@ class view_page implements renderable, templatable {
         $context['machine'] = $this->export_machine(
             $this->computer,
             get_string('start', 'guacamole'),
-            (int) $this->computer->id
+            (int) $this->computer->id,
+            true
         );
         $context['hasactions'] = true;
 
@@ -208,6 +241,72 @@ class view_page implements renderable, templatable {
         }
 
         return $context;
+    }
+
+    /**
+     * Export a creating, loading or shutdown computer with no action button.
+     *
+     * @param array $context Current template context.
+     * @param \stdClass $computer Computer record in a transitional state.
+     * @return array
+     */
+    private function export_transitional_state(array $context, \stdClass $computer): array {
+        $state = (string) $computer->state;
+        $creatingorloading = in_array($state, ['creating', 'loading'], true);
+
+        $machine = $this->export_machine($computer, '', (int) $computer->id, false);
+        $machine['hasstatus'] = true;
+        $machine['hasspinner'] = $creatingorloading;
+        $machine['statusalertclass'] = $creatingorloading ? 'alert-info' : 'alert-warning';
+        $machine['statusmessage'] = $this->transitional_message($state);
+
+        $context['hasmachine'] = true;
+        $context['machine'] = $machine;
+        $context['hasactions'] = false;
+        $context['hasoutdated'] = false;
+        $context['hascreatebutton'] = false;
+
+        if ($creatingorloading) {
+            $context['shouldpoll'] = true;
+            $context['poll'] = $this->export_poll_config();
+        }
+
+        return $context;
+    }
+
+    /**
+     * Status message for a creating, loading or shutdown computer.
+     *
+     * @param string $state Computer state.
+     * @return string
+     */
+    private function transitional_message(string $state): string {
+        return match ($state) {
+            'creating' => get_string('viewcreating', 'guacamole'),
+            'loading' => get_string('viewloading', 'guacamole'),
+            default => get_string('viewshutdown', 'guacamole'),
+        };
+    }
+
+    /**
+     * Client poll settings for instances/status.php.
+     *
+     * @return array
+     */
+    private function export_poll_config(): array {
+        global $CFG;
+
+        require_once(__DIR__ . '/../../locallib.php');
+
+        return [
+            'statusurl' => $CFG->wwwroot . '/mod/guacamole/instances/status.php',
+            'cmid' => (int) $this->cm->id,
+            'imageid' => (int) $this->image->id,
+            'userid' => $this->userid,
+            'sesskey' => sesskey(),
+            'intervalms' => 5000,
+            'timeoutms' => (GUACAMOLE_RUNNING_TIMEOUT_SECS + 30) * 1000,
+        ];
     }
 
     /**
@@ -231,9 +330,15 @@ class view_page implements renderable, templatable {
      * @param \stdClass $computer Computer record.
      * @param string $buttonlabel Primary button label.
      * @param int $computerid Computer id used in the start URL.
+     * @param bool $hasbutton Whether the primary action button is shown.
      * @return array
      */
-    private function export_machine(\stdClass $computer, string $buttonlabel, int $computerid): array {
+    private function export_machine(
+        \stdClass $computer,
+        string $buttonlabel,
+        int $computerid,
+        bool $hasbutton
+    ): array {
         $rows = [
             [
                 'label' => get_string('datecreation', 'guacamole'),
@@ -278,8 +383,13 @@ class view_page implements renderable, templatable {
 
         return [
             'rows' => $rows,
-            'buttonurl' => $this->start_url($computerid),
+            'hasbutton' => $hasbutton,
+            'buttonurl' => $hasbutton ? $this->start_url($computerid) : '',
             'buttonlabel' => $buttonlabel,
+            'hasstatus' => false,
+            'hasspinner' => false,
+            'statusalertclass' => '',
+            'statusmessage' => '',
         ];
     }
 

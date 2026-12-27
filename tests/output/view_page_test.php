@@ -48,6 +48,7 @@ final class view_page_test extends \advanced_testcase {
     protected function setUp(): void {
         parent::setUp();
         $this->resetAfterTest();
+        require_once(__DIR__ . '/../../locallib.php');
 
         $course = $this->getDataGenerator()->create_course();
         $this->student = $this->getDataGenerator()->create_and_enrol($course, 'student');
@@ -102,6 +103,8 @@ final class view_page_test extends \advanced_testcase {
         $this->assertFalse($data['hascreatebutton']);
         $this->assertFalse($data['hasoutdated']);
         $this->assertTrue($data['hasactions']);
+        $this->assertTrue($data['machine']['hasbutton']);
+        $this->assertFalse($data['shouldpoll']);
         $this->assertSame(get_string('openvirtualmachine', 'guacamole'), $data['machine']['buttonlabel']);
         $this->assertSame($this->expected_url((int) $computer->id), $data['machine']['buttonurl']);
 
@@ -124,6 +127,8 @@ final class view_page_test extends \advanced_testcase {
 
         $this->assertTrue($data['hasmachine']);
         $this->assertFalse($data['hasoutdated']);
+        $this->assertTrue($data['machine']['hasbutton']);
+        $this->assertFalse($data['shouldpoll']);
         $this->assertSame(get_string('start', 'guacamole'), $data['machine']['buttonlabel']);
         $this->assertSame($this->expected_url((int) $computer->id), $data['machine']['buttonurl']);
 
@@ -164,6 +169,50 @@ final class view_page_test extends \advanced_testcase {
         $this->assertFalse($data['hasmachine']);
         $this->assertFalse($data['hasactions']);
         $this->assertFalse($data['hascreatebutton']);
+        $this->assertFalse($data['shouldpoll']);
+    }
+
+    /**
+     * Creating machine: metadata card, spinner alert, no action or recreate button, polling on.
+     */
+    public function test_export_creating_machine_hides_buttons_and_enables_polling(): void {
+        $computer = $this->make_computer('creating');
+        $computer->cloudimage = 'ubuntu-old';
+        $data = $this->export_page($computer, null, 0);
+
+        $this->assert_transitional_export($data, 'creating', true);
+        $this->assertSame(get_string('viewcreating', 'guacamole'), $data['machine']['statusmessage']);
+        $values = $this->row_values($data['machine']['rows']);
+        $this->assertSame(get_string('overviewloading', 'guacamole'), $values[get_string('state', 'guacamole')]);
+        $this->assert_rendered_transitional_html($computer, null, true, get_string('viewcreating', 'guacamole'));
+    }
+
+    /**
+     * Loading machine: metadata card, spinner alert, no action or recreate button, polling on.
+     */
+    public function test_export_loading_machine_hides_buttons_and_enables_polling(): void {
+        $computer = $this->make_computer('loading');
+        $computer->cloudimage = 'ubuntu-old';
+        $data = $this->export_page($computer, null, 2);
+
+        $this->assert_transitional_export($data, 'loading', true);
+        $this->assertSame(get_string('viewloading', 'guacamole'), $data['machine']['statusmessage']);
+        $this->assert_rendered_transitional_html($computer, null, true, get_string('viewloading', 'guacamole'));
+    }
+
+    /**
+     * Shutdown machine: warning alert, no action button, and no status polling.
+     */
+    public function test_export_shutdown_machine_hides_buttons_without_polling(): void {
+        $computer = $this->make_computer('shutdown');
+        $computer->cloudimage = 'ubuntu-old';
+        $data = $this->export_page($computer, null, 2);
+
+        $this->assert_transitional_export($data, 'shutdown', false);
+        $this->assertSame(get_string('viewshutdown', 'guacamole'), $data['machine']['statusmessage']);
+        $this->assertSame('alert-warning', $data['machine']['statusalertclass']);
+        $this->assertFalse($data['machine']['hasspinner']);
+        $this->assert_rendered_transitional_html($computer, null, false, get_string('viewshutdown', 'guacamole'));
     }
 
     /**
@@ -231,6 +280,88 @@ final class view_page_test extends \advanced_testcase {
     }
 
     /**
+     * Assert shared export flags for creating, loading or shutdown computers.
+     *
+     * @param array $data Exported template context.
+     * @param string $state Computer state.
+     * @param bool $shouldpoll Whether status polling should be enabled.
+     */
+    private function assert_transitional_export(array $data, string $state, bool $shouldpoll): void {
+        global $CFG;
+
+        $this->assertTrue($data['hasmachine']);
+        $this->assertFalse($data['hasactions']);
+        $this->assertFalse($data['hascreatebutton']);
+        $this->assertFalse($data['hasoutdated']);
+        $this->assertFalse($data['machine']['hasbutton']);
+        $this->assertSame('', $data['machine']['buttonurl']);
+        $this->assertSame('', $data['machine']['buttonlabel']);
+        $this->assertTrue($data['machine']['hasstatus']);
+        $this->assertSame($shouldpoll, $data['shouldpoll']);
+
+        if ($shouldpoll) {
+            $this->assertTrue($data['machine']['hasspinner']);
+            $this->assertSame('alert-info', $data['machine']['statusalertclass']);
+            $this->assertIsArray($data['poll']);
+            $this->assertSame($CFG->wwwroot . '/mod/guacamole/instances/status.php', $data['poll']['statusurl']);
+            $this->assertSame((int) $this->cm->id, $data['poll']['cmid']);
+            $this->assertSame((int) $this->image->id, $data['poll']['imageid']);
+            $this->assertSame((int) $this->student->id, $data['poll']['userid']);
+            $this->assertSame(sesskey(), $data['poll']['sesskey']);
+            $this->assertSame(5000, $data['poll']['intervalms']);
+            $this->assertSame((GUACAMOLE_RUNNING_TIMEOUT_SECS + 30) * 1000, $data['poll']['timeoutms']);
+        } else {
+            $this->assertNull($data['poll']);
+        }
+
+        $page = $this->make_page($this->make_computer($state), null, 2);
+        $this->assertFalse($page->has_action_buttons());
+        $this->assertSame($shouldpoll, $page->should_poll_status());
+        $this->assertSame($shouldpoll, $page->needs_javascript());
+    }
+
+    /**
+     * Render the view page and assert that no action button is present.
+     *
+     * @param \stdClass $computer User computer.
+     * @param \stdClass|null $started Started computer.
+     * @param bool $shouldpoll Whether the poll metadata node should be rendered.
+     * @param string $message Expected status message.
+     */
+    private function assert_rendered_transitional_html(
+        \stdClass $computer,
+        ?\stdClass $started,
+        bool $shouldpoll,
+        string $message
+    ): void {
+        global $PAGE;
+
+        $html = $PAGE->get_renderer('mod_guacamole')->render($this->make_page($computer, $started, 2));
+
+        $this->assertStringNotContainsString('btn-primary', $html);
+        $this->assertStringNotContainsString('button2', $html);
+        $this->assertStringNotContainsString(get_string('start', 'guacamole'), $html);
+        $this->assertStringNotContainsString(get_string('openvirtualmachine', 'guacamole'), $html);
+        $this->assertStringNotContainsString(get_string('createnewdeleting', 'guacamole'), $html);
+        $this->assertStringContainsString($message, $html);
+        $this->assertStringContainsString('alert', $html);
+
+        if ($shouldpoll) {
+            $this->assertStringContainsString('spinner-border', $html);
+            $this->assertStringContainsString('alert-info', $html);
+            $this->assertStringContainsString('id="guacamole-view-status-poll"', $html);
+            $this->assertStringContainsString('data-cmid="' . (int) $this->cm->id . '"', $html);
+            $this->assertStringContainsString('data-imageid="' . (int) $this->image->id . '"', $html);
+            $this->assertStringContainsString('data-userid="' . (int) $this->student->id . '"', $html);
+            $this->assertStringContainsString('data-sesskey="' . sesskey() . '"', $html);
+        } else {
+            $this->assertStringContainsString('alert-warning', $html);
+            $this->assertStringNotContainsString('spinner-border', $html);
+            $this->assertStringNotContainsString('guacamole-view-status-poll', $html);
+        }
+    }
+
+    /**
      * Export a view page for the current fixture.
      *
      * @param \stdClass|null $computer User computer.
@@ -242,7 +373,26 @@ final class view_page_test extends \advanced_testcase {
     private function export_page(?\stdClass $computer, ?\stdClass $started, int $available, string $help = ''): array {
         global $PAGE;
 
-        $page = new view_page(
+        return $this->make_page($computer, $started, $available, $help)
+            ->export_for_template($PAGE->get_renderer('core'));
+    }
+
+    /**
+     * Build a view page renderable for the current fixture.
+     *
+     * @param \stdClass|null $computer User computer.
+     * @param \stdClass|null $started Started computer.
+     * @param int $available Remaining slots.
+     * @param string $help Admin help HTML.
+     * @return view_page
+     */
+    private function make_page(
+        ?\stdClass $computer,
+        ?\stdClass $started,
+        int $available,
+        string $help = ''
+    ): view_page {
+        return new view_page(
             $this->guacamole,
             $this->cm,
             $this->image,
@@ -253,8 +403,6 @@ final class view_page_test extends \advanced_testcase {
             $help,
             self::NOW
         );
-
-        return $page->export_for_template($PAGE->get_renderer('core'));
     }
 
     /**

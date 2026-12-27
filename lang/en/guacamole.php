@@ -160,6 +160,9 @@ $string['usernamesource_desc'] = 'Choose which identifier is used as the Guacamo
 $string['usernamesourceoidc'] = 'Entra ID / OpenID Connect username (auth_oidc)';
 $string['usernamesourceusername'] = 'Moodle username';
 $string['userpass'] = 'Guacamole user pass';
+$string['viewcreating'] = 'Your virtual machine is being created and started. This page will refresh automatically once it is ready.';
+$string['viewloading'] = 'Your virtual machine is starting. This page will refresh automatically once it is ready.';
+$string['viewshutdown'] = 'Your virtual machine is shutting down. Please try again in a few moments.';
 
 
 $string['vm_creating']   = 'Creating virtual machine (this may take a few minutes)…';
