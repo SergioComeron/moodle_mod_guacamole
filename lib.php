@@ -381,6 +381,15 @@ function guacamole_api_request($token, $endpoint, $method = 'GET', $body = null,
 }
 
 /**
+ * Returns whether the auth_oidc authentication plugin is installed.
+ *
+ * @return bool True when Moodle can locate the auth_oidc plugin directory.
+ */
+function guacamole_is_oidc_available(): bool {
+    return \core_component::get_plugin_directory('auth', 'oidc') !== null;
+}
+
+/**
  * Returns the newest non-empty Entra ID / auth_oidc username for a Moodle user.
  *
  * @param int $userid Moodle user id.
@@ -407,13 +416,16 @@ function guacamole_oidc_username(int $userid): string {
 /**
  * Resolves the Guacamole account name for a Moodle user.
  *
- * When $CFG->guacamole_username_source is 'oidc', the Entra ID username stored by
- * auth_oidc is used. Otherwise the Moodle username is returned, preserving the
- * historical behaviour of existing sites.
+ * When $CFG->guacamole_username_source is 'oidc' and auth_oidc is installed with
+ * the auth_oidc_token table present, the Entra ID username stored by auth_oidc
+ * is used. Otherwise the Moodle username is returned, preserving the historical
+ * behaviour of existing sites. If the setting was previously saved as 'oidc'
+ * but auth_oidc is no longer installed, or the token table is missing, the
+ * Moodle username is used.
  *
  * @param stdClass|int $userorid Moodle user record (with id and username) or user id.
  * @return string The username to use in Guacamole.
- * @throws moodle_exception When OIDC mode is enabled and no Entra ID username exists.
+ * @throws moodle_exception When OIDC mode is active, auth_oidc is available, and no Entra ID username exists.
  */
 function guacamole_resolve_username($userorid): string {
     global $CFG, $DB;
@@ -426,7 +438,11 @@ function guacamole_resolve_username($userorid): string {
         $user = null;
     }
 
-    if (($CFG->guacamole_username_source ?? 'username') === 'oidc') {
+    $useoidc = (($CFG->guacamole_username_source ?? 'username') === 'oidc')
+        && guacamole_is_oidc_available()
+        && $DB->get_manager()->table_exists('auth_oidc_token');
+
+    if ($useoidc) {
         return guacamole_oidc_username($userid);
     }
 
