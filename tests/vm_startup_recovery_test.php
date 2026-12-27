@@ -37,6 +37,7 @@ require_once($CFG->dirroot . '/mod/guacamole/instances/lib.php');
  * @covers ::guacamole_user_holds_instance_slot
  * @covers ::guacamole_loading_recovery_action
  * @covers ::guacamole_loading_should_preserve_timelaststart
+ * @covers ::guacamole_guest_os_is_ready
  * @covers ::guacamole_start_in_grace_period
  * @covers ::guacamole_boot_disk_initialize_params
  * @covers ::guacamole_persistent_boot_disk
@@ -141,6 +142,9 @@ final class vm_startup_recovery_test extends \advanced_testcase {
      * @param string $expected Expected recovery action.
      */
     public function test_loading_recovery_actions(string $gcpstatus, int $timelaststart, string $expected): void {
+        global $CFG;
+
+        $CFG->guacamole_seconds_wait = 0;
         $computer = $this->computer('loading', $timelaststart);
         $this->assertSame(
             $expected,
@@ -184,8 +188,22 @@ final class vm_startup_recovery_test extends \advanced_testcase {
                 1000 + GUACAMOLE_RUNNING_TIMEOUT_SECS
             )
         );
+        $this->assertTrue(guacamole_loading_should_preserve_timelaststart($computer, 'enter', 1010));
         $this->assertFalse(guacamole_loading_should_preserve_timelaststart($computer, 'start', 1010));
         $this->assertFalse(guacamole_loading_should_preserve_timelaststart($computer, 'recreate', 1010));
+    }
+
+    /**
+     * RUNNING keeps polling while the guest-OS wait is still in progress.
+     */
+    public function test_loading_recovery_running_waits_for_guest_os(): void {
+        global $CFG;
+
+        $CFG->guacamole_seconds_wait = 50;
+        $computer = $this->computer('loading', 1000);
+
+        $this->assertSame('poll', guacamole_loading_recovery_action('RUNNING', $computer, 1010));
+        $this->assertSame('enter', guacamole_loading_recovery_action('RUNNING', $computer, 1050));
     }
 
     /**

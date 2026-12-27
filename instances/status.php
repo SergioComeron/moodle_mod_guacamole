@@ -15,7 +15,10 @@
 // along with Moodle.  If not, see <https://www.gnu.org/licenses/>.
 
 /**
- * AJAX endpoint that returns whether the user's GCP VM is RUNNING.
+ * AJAX endpoint that returns whether the user's VM is ready to open.
+ *
+ * Ready means GCP reports RUNNING and the guest-OS wait has elapsed. Until then
+ * the computer stays in loading so view.php keeps hiding the open button.
  *
  * @package    mod_guacamole
  * @copyright  2019 Sergio Comerón Sánchez-Paniagua <sergiocomeron@icloud.com>

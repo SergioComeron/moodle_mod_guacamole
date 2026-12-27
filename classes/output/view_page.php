@@ -305,7 +305,7 @@ class view_page implements renderable, templatable {
             'userid' => $this->userid,
             'sesskey' => sesskey(),
             'intervalms' => 5000,
-            'timeoutms' => (GUACAMOLE_RUNNING_TIMEOUT_SECS + 30) * 1000,
+            'timeoutms' => guacamole_status_poll_timeout_ms(),
         ];
     }
 

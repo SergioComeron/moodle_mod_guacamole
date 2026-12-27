@@ -43,6 +43,12 @@ define('GUACAMOLE_RUNNING_POLL_SECS', 3);
 define('GUACAMOLE_START_GRACE_SECS', 45);
 
 /**
+ * Seconds after creation during which a never-stopped computer is treated as a
+ * new VM boot. Covers GCP create plus Guacamole setup before the loading wait.
+ */
+define('GUACAMOLE_NEW_COMPUTER_WINDOW_SECS', 1800);
+
+/**
  * Builds a guacamole_computers record for a user and image.
  *
  * @param stdClass $image The guacamole_images record.
@@ -138,7 +144,8 @@ function guacamole_gcp_status_is_starting(string $gcpstatus): bool {
 /**
  * Chooses how load.php should recover a computer whose DB state is loading.
  *
- * RUNNING lets the student enter immediately. PROVISIONING/STAGING keep polling
+ * RUNNING lets the student enter only after the guest-OS readiness wait has
+ * elapsed; otherwise load.php keeps polling. PROVISIONING/STAGING keep polling
  * without calling startinstance() again. TERMINATED/STOPPED/SUSPENDED request a
  * new non-blocking start. A missing instance is treated as still appearing when
  * the current loading attempt is inside GUACAMOLE_RUNNING_TIMEOUT_SECS, and as
@@ -151,7 +158,7 @@ function guacamole_gcp_status_is_starting(string $gcpstatus): bool {
  */
 function guacamole_loading_recovery_action(string $gcpstatus, stdClass $computer, ?int $now = null): string {
     if ($gcpstatus === 'RUNNING') {
-        return 'enter';
+        return guacamole_guest_os_is_ready($computer, $now) ? 'enter' : 'poll';
     }
 
     if (
@@ -172,8 +179,9 @@ function guacamole_loading_recovery_action(string $gcpstatus, stdClass $computer
  * Returns whether a loading recovery should keep the existing timelaststart.
  *
  * Preserving the timestamp keeps GUACAMOLE_RUNNING_TIMEOUT_SECS as a bound on a
- * VM that is already starting. A timed-out loading row, or a new start/recreate,
- * refreshes the timestamp so the student gets a full wait window.
+ * VM that is already starting, and keeps the guest-OS wait measured from the
+ * original start. A timed-out loading row, or a new start/recreate, refreshes
+ * the timestamp so the student gets a full wait window.
  *
  * @param stdClass $computer The guacamole_computers record.
  * @param string $action Recovery action from guacamole_loading_recovery_action().
@@ -185,7 +193,7 @@ function guacamole_loading_should_preserve_timelaststart(
     string $action,
     ?int $now = null
 ): bool {
-    if ($computer->state !== 'loading' || $action !== 'poll') {
+    if ($computer->state !== 'loading' || !in_array($action, ['poll', 'enter'], true)) {
         return false;
     }
 
@@ -222,6 +230,113 @@ function guacamole_start_in_grace_period(
     $gracesecs = $gracesecs ?? GUACAMOLE_START_GRACE_SECS;
 
     return $started > ($now - max(0, $gracesecs));
+}
+
+/**
+ * Returns the configured guest-OS readiness wait in seconds.
+ *
+ * @param int|null $configuredwait Configured wait, or null to read $CFG->guacamole_seconds_wait.
+ * @return int Zero when the setting is missing or not positive.
+ */
+function guacamole_configured_seconds_wait(?int $configuredwait = null): int {
+    global $CFG;
+
+    if ($configuredwait === null) {
+        $configuredwait = (int) ($CFG->guacamole_seconds_wait ?? 0);
+    }
+
+    return max(0, $configuredwait);
+}
+
+/**
+ * Returns whether this computer start is a first boot rather than a restart.
+ *
+ * A restart is identified by a previous stop, or by a last-start timestamp that
+ * is clearly later than creation. A never-stopped computer whose last start is
+ * still close to creation is treated as new, including the window needed for
+ * GCP create and Guacamole setup.
+ *
+ * @param stdClass $computer The guacamole_computers record.
+ * @return bool
+ */
+function guacamole_computer_boot_is_new(stdClass $computer): bool {
+    if ((int) ($computer->timelaststop ?? 0) > 0) {
+        return false;
+    }
+
+    $created = (int) ($computer->timecreated ?? 0);
+    $started = (int) ($computer->timelaststart ?? 0);
+    if ($created <= 0 || $started <= 0) {
+        return true;
+    }
+
+    return ($started - $created) <= GUACAMOLE_NEW_COMPUTER_WINDOW_SECS;
+}
+
+/**
+ * Returns the guest-OS readiness wait for a computer that is starting.
+ *
+ * New VMs wait the full guacamole_seconds_wait value. Restarts wait half of
+ * that value. The wait is zero when the setting is missing or not positive, or
+ * when the computer is already started.
+ *
+ * @param stdClass|null $computer The guacamole_computers record, if one exists.
+ * @param int|null $configuredwait Configured wait, or null to read the plugin setting.
+ * @return int Seconds to wait after timelaststart before the VM is ready.
+ */
+function guacamole_guest_os_wait_secs(?stdClass $computer, ?int $configuredwait = null): int {
+    $configuredwait = guacamole_configured_seconds_wait($configuredwait);
+    if ($configuredwait <= 0 || $computer === null) {
+        return 0;
+    }
+
+    if (($computer->state ?? '') === 'started') {
+        return 0;
+    }
+
+    if (guacamole_computer_boot_is_new($computer)) {
+        return $configuredwait;
+    }
+
+    return (int) ($configuredwait / 2);
+}
+
+/**
+ * Returns whether the guest-OS readiness wait has elapsed since timelaststart.
+ *
+ * @param stdClass|null $computer The guacamole_computers record, if one exists.
+ * @param int|null $now Unix timestamp, or null to use the current time.
+ * @param int|null $configuredwait Configured wait, or null to read the plugin setting.
+ * @return bool
+ */
+function guacamole_guest_os_is_ready(
+    ?stdClass $computer,
+    ?int $now = null,
+    ?int $configuredwait = null
+): bool {
+    $waitsecs = guacamole_guest_os_wait_secs($computer, $configuredwait);
+    if ($waitsecs <= 0 || $computer === null) {
+        return true;
+    }
+
+    $started = (int) ($computer->timelaststart ?? 0);
+    if ($started <= 0) {
+        return true;
+    }
+
+    $now = $now ?? time();
+    return $now >= ($started + $waitsecs);
+}
+
+/**
+ * Client-side status poll timeout covering GCP RUNNING plus the guest-OS wait.
+ *
+ * @param int|null $configuredwait Configured wait, or null to read the plugin setting.
+ * @return int Timeout in milliseconds, including a 30-second client buffer.
+ */
+function guacamole_status_poll_timeout_ms(?int $configuredwait = null): int {
+    $waitsecs = guacamole_configured_seconds_wait($configuredwait);
+    return (GUACAMOLE_RUNNING_TIMEOUT_SECS + $waitsecs + 30) * 1000;
 }
 
 /**
@@ -414,22 +529,27 @@ function guacamole_computer_start_timed_out(
 /**
  * Applies one GCP status observation to a computer that is starting.
  *
- * Used by instances/status.php so RUNNING confirmation happens asynchronously
- * after load.php returns. RUNNING marks the computer started. Terminal GCP
- * states, or a loading row that exceeded GUACAMOLE_RUNNING_TIMEOUT_SECS, mark
- * the computer stopped. Transitional states leave the row in loading.
+ * Used by instances/status.php so readiness confirmation happens asynchronously
+ * after load.php returns. RUNNING marks the computer started only after the
+ * guest-OS wait measured from timelaststart has elapsed. Until then the row
+ * stays in loading so view.php keeps hiding the open button. Terminal GCP
+ * states, or a loading row that exceeded GUACAMOLE_RUNNING_TIMEOUT_SECS while
+ * still waiting for RUNNING, mark the computer stopped. Transitional states
+ * leave the row in loading.
  *
  * @param stdClass|null $computer The guacamole_computers record, if one exists.
  * @param string $gcpstatus Current GCP instance status string.
  * @param int|null $now Unix timestamp, or null to use the current time.
  * @param int|null $timeoutsecs Maximum seconds to wait, or null for the default timeout.
+ * @param int|null $configuredwait Configured guest-OS wait, or null to read the plugin setting.
  * @return stdClass Result with ready, failed, timedout, status and computer.
  */
 function guacamole_apply_status_poll(
     ?stdClass $computer,
     string $gcpstatus,
     ?int $now = null,
-    ?int $timeoutsecs = null
+    ?int $timeoutsecs = null,
+    ?int $configuredwait = null
 ): stdClass {
     $result = (object) [
         'ready' => false,
@@ -440,6 +560,9 @@ function guacamole_apply_status_poll(
     ];
 
     if ($gcpstatus === 'RUNNING') {
+        if ($computer && $computer->state === 'loading' && !guacamole_guest_os_is_ready($computer, $now, $configuredwait)) {
+            return $result;
+        }
         if ($computer && $computer->state !== 'started') {
             $result->computer = guacamole_mark_computer_started($computer);
         }
@@ -481,9 +604,9 @@ function guacamole_apply_status_poll(
  * path in instances/load.php no longer blocks on this poll: it leaves the
  * computer in loading and lets instances/status.php confirm RUNNING.
  *
- * The Guacamole readiness delay ($CFG->guacamole_seconds_wait / waitSecs) is
- * independent of this poll: callers should wait for RUNNING first, then apply
- * that delay so the guest OS and Guacamole can finish booting.
+ * The Guacamole readiness delay ($CFG->guacamole_seconds_wait) is independent
+ * of this poll. instances/status.php applies that delay after RUNNING before
+ * marking the computer started.
  *
  * @param callable $statusprovider Callback returning the current GCP status string.
  * @param int|null $timeoutsecs Maximum seconds to wait, or null for the default timeout.

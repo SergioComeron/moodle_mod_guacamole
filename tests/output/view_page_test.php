@@ -201,6 +201,32 @@ final class view_page_test extends \advanced_testcase {
     }
 
     /**
+     * Loading during the guest-OS wait still hides the open button and keeps polling.
+     */
+    public function test_export_loading_during_guest_wait_hides_open_button(): void {
+        global $CFG;
+
+        $CFG->guacamole_seconds_wait = 50;
+        $computer = $this->make_computer('loading');
+        $computer->timecreated = self::NOW - 10;
+        $computer->timelaststart = self::NOW - 10;
+        $computer->timelaststop = 0;
+        $data = $this->export_page($computer, null, 2);
+
+        $this->assertFalse(guacamole_guest_os_is_ready($computer, self::NOW, 50));
+        $this->assert_transitional_export($data, 'loading', true);
+        $this->assertFalse($data['hasactions']);
+        $this->assertFalse($data['machine']['hasbutton']);
+        $this->assertSame(get_string('viewloading', 'guacamole'), $data['machine']['statusmessage']);
+        $this->assertSame(guacamole_status_poll_timeout_ms(), $data['poll']['timeoutms']);
+        $this->assertSame((GUACAMOLE_RUNNING_TIMEOUT_SECS + 50 + 30) * 1000, $data['poll']['timeoutms']);
+        $this->assert_rendered_transitional_html($computer, null, true, get_string('viewloading', 'guacamole'));
+        $values = $this->row_values($data['machine']['rows']);
+        $this->assertSame(get_string('overviewloading', 'guacamole'), $values[get_string('state', 'guacamole')]);
+        $this->assertNotSame(get_string('overviewrunning', 'guacamole'), $values[get_string('state', 'guacamole')]);
+    }
+
+    /**
      * Shutdown machine: warning alert, no action button, and no status polling.
      */
     public function test_export_shutdown_machine_hides_buttons_without_polling(): void {
@@ -309,7 +335,7 @@ final class view_page_test extends \advanced_testcase {
             $this->assertSame((int) $this->student->id, $data['poll']['userid']);
             $this->assertSame(sesskey(), $data['poll']['sesskey']);
             $this->assertSame(5000, $data['poll']['intervalms']);
-            $this->assertSame((GUACAMOLE_RUNNING_TIMEOUT_SECS + 30) * 1000, $data['poll']['timeoutms']);
+            $this->assertSame(guacamole_status_poll_timeout_ms(), $data['poll']['timeoutms']);
         } else {
             $this->assertNull($data['poll']);
         }
