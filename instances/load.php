@@ -53,7 +53,7 @@ $PAGE->set_url('/mod/guacamole/start.php');
 // Release the session lock before long-running GCP and Guacamole API calls.
 \core\session\manager::write_close();
 
-// createInstance() blocks waiting for GCP disk+VM operations (can take minutes).
+// CreateInstance() and startinstance() return as soon as GCP accepts the request.
 set_time_limit(0);
 
 $claimedcomputer = null;
@@ -88,6 +88,10 @@ try {
     }
 
     $oldstate = null;
+    $justcreated = false;
+    $recovery = null;
+    $preservestart = false;
+    $gcpstatus = '';
     $diskexists = existDisk($computername);
     if ($diskexists == false) {
         // Claim the unique (imageid, userid) row BEFORE calling GCP so a concurrent
@@ -114,6 +118,7 @@ try {
         $guacamolecomputer = guacamole_finish_computer_creation($claimedcomputer, $guaidconnection);
         $guacamolecomputer->timecreated = $claimedcomputer->timecreated ?: $timecreated;
         $claimedcomputer = null;
+        $justcreated = true;
     } else {
         $timestarted   = time();
         $computername  = strtolower($computername);
@@ -150,8 +155,16 @@ try {
             }
         }
 
+        if ($oldstate === 'loading') {
+            $gcpstatus = getInstanceStatus($computername);
+            $recovery = guacamole_loading_recovery_action($gcpstatus, $guacamolecomputer);
+            $preservestart = guacamole_loading_should_preserve_timelaststart($guacamolecomputer, $recovery);
+        }
+
         $guacamolecomputer->state          = ($oldstate === 'started') ? 'started' : 'loading';
-        $guacamolecomputer->timelaststart  = $timestarted;
+        if (!$preservestart) {
+            $guacamolecomputer->timelaststart = $timestarted;
+        }
         $guacamolecomputer->guaidconnection = $guaidconnection;
         if ($guacamole->daystodelete > $guacamolecomputer->daystodelete) {
             $guacamolecomputer->daystodelete = $guacamole->daystodelete;
@@ -167,74 +180,110 @@ try {
         $DB->update_record('guacamole_computers', $guacamolecomputer);
     }
 
-    // Determine wait time: new VM needs full wait, restart half, already running = 0.
-    $instanceexists = existInstance($computername);
-    $isnew = ($oldstate === 'stopped' && !$instanceexists);
-    if ($oldstate === 'started') {
-        $waitsecs = 0;
-    } else if ($isnew) {
-        $waitsecs = (int)$CFG->guacamole_seconds_wait;
-    } else {
-        $waitsecs = (int)($CFG->guacamole_seconds_wait / 2);
-    }
-
     $type     = 'c';
     $database = 'mysql';
     $str      = $guaidconnection . "\0" . $type . "\0" . $database;
     $urlg     = $CFG->guacamole_domain . '/guacamole/#/client/' . base64_encode($str);
 
-    $needstart = ($oldstate !== 'started');
-    if ($oldstate === 'started') {
-        // WaitSecs is 0 for an already-started VM, so start.php redirects without
-        // polling status.php. Re-check GCP here so a stale DB started flag cannot
-        // skip verification.
-        $needstart = (getInstanceStatus($computername) !== 'RUNNING');
-        if ($needstart) {
-            $guacamolecomputer->state = 'loading';
-            $DB->update_record('guacamole_computers', $guacamolecomputer);
-            $waitsecs = (int) ($CFG->guacamole_seconds_wait / 2);
-        }
-    }
-
-    if ($needstart) {
-        if ($instanceexists) {
-            startinstance($computername);
-        } else {
-            // Disk exists but VM was deleted from GCP (e.g. manual deletion from console).
-            // Recreate the VM from the existing disk and refresh the Guacamole connection.
-            $claim = guacamole_claim_computer_creation($image, $user, $guacamole);
-            if (!empty($claim->inprogress) || empty($claim->claimed)) {
-                guacamole_emit_creation_inprogress();
-                exit;
-            }
-            $claimedcomputer = $claim->record;
-
-            if (!empty($guaidconnection)) {
-                eliminarConexion($guaidconnection);
-            }
-            createInstance($image->id, $user->id);
-            $guaidconnection = crearConexion($image->id, $user->id, $computername);
-            if (empty($guaidconnection)) {
-                $guaidconnection = obtenerIdInstanciaGuacamole($computername);
-            }
-            darPermiso($guaidconnection, $guacuser);
-            $guacamolecomputer = guacamole_finish_computer_creation($claimedcomputer, $guaidconnection);
-            $claimedcomputer = null;
-            $str  = $guaidconnection . "\0" . $type . "\0" . $database;
-            $urlg = $CFG->guacamole_domain . '/guacamole/#/client/' . base64_encode($str);
-        }
-
-        // Leave the computer in loading and return immediately. start.php polls
-        // instances/status.php until GCP reports RUNNING, so this request does
-        // not block on the RUNNING wait. waitSecs remains the separate
-        // Guacamole/guest-OS readiness delay applied after RUNNING.
+    if ($justcreated) {
+        // Insert already boots the new VM. Do not wait for existInstance() and do
+        // not call startinstance(); status.php polls until RUNNING.
+        $isnew = true;
+        $waitsecs = max(1, (int) $CFG->guacamole_seconds_wait);
         $guacamolecomputer = $DB->get_record('guacamole_computers', ['id' => $guacamolecomputer->id], '*', MUST_EXIST);
         $guacamolecomputer->state = 'loading';
         $guacamolecomputer->timelaststart = time();
         $DB->update_record('guacamole_computers', $guacamolecomputer);
-        if ($waitsecs <= 0) {
-            // Start.php only polls status.php when waitSecs > 0.
-            $waitsecs = 1;
+    } else {
+        if ($oldstate !== 'loading') {
+            $gcpstatus = getInstanceStatus($computername);
+        }
+
+        // Determine wait time: new VM needs full wait, restart half, already running = 0.
+        $instanceexists = ($gcpstatus !== '');
+        $isnew = ($oldstate === 'stopped' && !$instanceexists);
+        if ($oldstate === 'started' || $recovery === 'enter') {
+            $waitsecs = 0;
+        } else if ($isnew) {
+            $waitsecs = (int) $CFG->guacamole_seconds_wait;
+        } else {
+            $waitsecs = (int) ($CFG->guacamole_seconds_wait / 2);
+        }
+
+        if ($recovery === 'enter' || $gcpstatus === 'RUNNING') {
+            guacamole_mark_computer_started($guacamolecomputer);
+            $waitsecs = 0;
+        } else if ($recovery === 'poll') {
+            // VM is already coming up. Resume status.php polling without a second start.
+            $guacamolecomputer->state = 'loading';
+            $DB->update_record('guacamole_computers', $guacamolecomputer);
+            if ($waitsecs <= 0) {
+                $waitsecs = 1;
+            }
+        } else {
+            $needstart = ($oldstate !== 'started') || ($gcpstatus !== 'RUNNING');
+            if ($oldstate === 'started' && $needstart) {
+                // WaitSecs is 0 for an already-started VM, so start.php redirects without
+                // polling status.php. Re-check GCP here so a stale DB started flag cannot
+                // skip verification.
+                $guacamolecomputer->state = 'loading';
+                $DB->update_record('guacamole_computers', $guacamolecomputer);
+                $waitsecs = (int) ($CFG->guacamole_seconds_wait / 2);
+            }
+
+            if ($needstart) {
+                $startnow = in_array($gcpstatus, ['TERMINATED', 'STOPPED', 'SUSPENDED'], true);
+                $alreadycomingup = guacamole_gcp_status_is_starting($gcpstatus)
+                    || in_array($gcpstatus, ['STOPPING', 'SUSPENDING'], true);
+
+                if ($alreadycomingup) {
+                    // Instance exists and is already starting; poll instead of starting again.
+                    $guacamolecomputer->state = 'loading';
+                    $DB->update_record('guacamole_computers', $guacamolecomputer);
+                } else if ($startnow || $instanceexists) {
+                    startinstance($computername);
+                } else {
+                    // Disk exists but VM was deleted from GCP (e.g. manual deletion from console).
+                    // Recreate the VM from the existing disk and refresh the Guacamole connection.
+                    $claim = guacamole_claim_computer_creation($image, $user, $guacamole);
+                    if (!empty($claim->inprogress) || empty($claim->claimed)) {
+                        guacamole_emit_creation_inprogress();
+                        exit;
+                    }
+                    $claimedcomputer = $claim->record;
+
+                    if (!empty($guaidconnection)) {
+                        eliminarConexion($guaidconnection);
+                    }
+                    createInstance($image->id, $user->id);
+                    $guaidconnection = crearConexion($image->id, $user->id, $computername);
+                    if (empty($guaidconnection)) {
+                        $guaidconnection = obtenerIdInstanciaGuacamole($computername);
+                    }
+                    darPermiso($guaidconnection, $guacuser);
+                    $guacamolecomputer = guacamole_finish_computer_creation($claimedcomputer, $guaidconnection);
+                    $claimedcomputer = null;
+                    $str  = $guaidconnection . "\0" . $type . "\0" . $database;
+                    $urlg = $CFG->guacamole_domain . '/guacamole/#/client/' . base64_encode($str);
+                    $isnew = true;
+                    $waitsecs = (int) $CFG->guacamole_seconds_wait;
+                }
+
+                // Leave the computer in loading and return immediately. start.php polls
+                // instances/status.php until GCP reports RUNNING, so this request does
+                // not block on the RUNNING wait. waitSecs remains the separate
+                // Guacamole/guest-OS readiness delay applied after RUNNING.
+                $guacamolecomputer = $DB->get_record('guacamole_computers', ['id' => $guacamolecomputer->id], '*', MUST_EXIST);
+                $guacamolecomputer->state = 'loading';
+                if (!$preservestart) {
+                    $guacamolecomputer->timelaststart = time();
+                }
+                $DB->update_record('guacamole_computers', $guacamolecomputer);
+                if ($waitsecs <= 0) {
+                    // Start.php only polls status.php when waitSecs > 0.
+                    $waitsecs = 1;
+                }
+            }
         }
     }
 

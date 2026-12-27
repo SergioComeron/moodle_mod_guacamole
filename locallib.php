@@ -37,6 +37,12 @@ define('GUACAMOLE_RUNNING_TIMEOUT_SECS', 180);
 define('GUACAMOLE_RUNNING_POLL_SECS', 3);
 
 /**
+ * Seconds after a non-blocking start/create during which TERMINATED or STOPPED
+ * still mean the VM is coming up, not that startup has failed.
+ */
+define('GUACAMOLE_START_GRACE_SECS', 45);
+
+/**
  * Builds a guacamole_computers record for a user and image.
  *
  * @param stdClass $image The guacamole_images record.
@@ -83,6 +89,139 @@ function guacamole_creating_is_stale(stdClass $computer, ?int $now = null): bool
     $now = $now ?? time();
     return $computer->state === 'creating'
         && (int) $computer->timelaststart < ($now - GUACAMOLE_CREATING_STALE_SECS);
+}
+
+/**
+ * Returns whether start.php should refuse to launch this computer.
+ *
+ * Only deleting and shutdown are hard blocks. loading and creating are resumed
+ * through load.php so a timed-out tab or a refresh cannot lock the student out.
+ *
+ * @param stdClass|null $computer The guacamole_computers record, if one exists.
+ * @return bool
+ */
+function guacamole_computer_start_is_blocked(?stdClass $computer): bool {
+    if ($computer === null) {
+        return false;
+    }
+
+    return in_array($computer->state, ['deleting', 'shutdown'], true);
+}
+
+/**
+ * Returns whether the user already occupies a lab slot with this computer.
+ *
+ * Used by start.php so a student whose VM is loading or creating can reopen the
+ * start tab even when the lab is otherwise at capacity.
+ *
+ * @param stdClass|null $computer The guacamole_computers record, if one exists.
+ * @return bool
+ */
+function guacamole_user_holds_instance_slot(?stdClass $computer): bool {
+    if ($computer === null) {
+        return false;
+    }
+
+    return in_array($computer->state, ['started', 'loading', 'creating'], true);
+}
+
+/**
+ * Returns whether a GCP status means the instance is still coming up.
+ *
+ * @param string $gcpstatus GCP instance status string.
+ * @return bool
+ */
+function guacamole_gcp_status_is_starting(string $gcpstatus): bool {
+    return in_array($gcpstatus, ['PROVISIONING', 'STAGING', 'REPAIRING'], true);
+}
+
+/**
+ * Chooses how load.php should recover a computer whose DB state is loading.
+ *
+ * RUNNING lets the student enter immediately. PROVISIONING/STAGING keep polling
+ * without calling startinstance() again. TERMINATED/STOPPED/SUSPENDED request a
+ * new non-blocking start. A missing instance is treated as still appearing when
+ * the current loading attempt is inside GUACAMOLE_RUNNING_TIMEOUT_SECS, and as
+ * a disk-only recreation after that timeout.
+ *
+ * @param string $gcpstatus Current GCP instance status, or '' if the VM is missing.
+ * @param stdClass $computer The guacamole_computers record.
+ * @param int|null $now Unix timestamp, or null to use the current time.
+ * @return string One of enter, poll, start, recreate.
+ */
+function guacamole_loading_recovery_action(string $gcpstatus, stdClass $computer, ?int $now = null): string {
+    if ($gcpstatus === 'RUNNING') {
+        return 'enter';
+    }
+
+    if (
+        guacamole_gcp_status_is_starting($gcpstatus)
+            || in_array($gcpstatus, ['STOPPING', 'SUSPENDING'], true)
+    ) {
+        return 'poll';
+    }
+
+    if ($gcpstatus === '') {
+        return guacamole_computer_start_timed_out($computer, $now) ? 'recreate' : 'poll';
+    }
+
+    return 'start';
+}
+
+/**
+ * Returns whether a loading recovery should keep the existing timelaststart.
+ *
+ * Preserving the timestamp keeps GUACAMOLE_RUNNING_TIMEOUT_SECS as a bound on a
+ * VM that is already starting. A timed-out loading row, or a new start/recreate,
+ * refreshes the timestamp so the student gets a full wait window.
+ *
+ * @param stdClass $computer The guacamole_computers record.
+ * @param string $action Recovery action from guacamole_loading_recovery_action().
+ * @param int|null $now Unix timestamp, or null to use the current time.
+ * @return bool
+ */
+function guacamole_loading_should_preserve_timelaststart(
+    stdClass $computer,
+    string $action,
+    ?int $now = null
+): bool {
+    if ($computer->state !== 'loading' || $action !== 'poll') {
+        return false;
+    }
+
+    return !guacamole_computer_start_timed_out($computer, $now);
+}
+
+/**
+ * Returns whether a loading computer is still inside the post-start grace window.
+ *
+ * startinstance() and createinstance() return before GCP leaves TERMINATED or
+ * before the new instance is visible. status.php must keep polling during this
+ * window instead of treating those observations as a failed start.
+ *
+ * @param stdClass|null $computer The guacamole_computers record, if one exists.
+ * @param int|null $now Unix timestamp, or null to use the current time.
+ * @param int|null $gracesecs Grace period in seconds, or null for the default.
+ * @return bool
+ */
+function guacamole_start_in_grace_period(
+    ?stdClass $computer,
+    ?int $now = null,
+    ?int $gracesecs = null
+): bool {
+    if (!$computer || $computer->state !== 'loading') {
+        return false;
+    }
+
+    $started = (int) ($computer->timelaststart ?? 0);
+    if ($started <= 0) {
+        return false;
+    }
+
+    $now = $now ?? time();
+    $gracesecs = $gracesecs ?? GUACAMOLE_START_GRACE_SECS;
+
+    return $started > ($now - max(0, $gracesecs));
 }
 
 /**
@@ -229,8 +368,9 @@ function guacamole_abort_computer_creation(stdClass $computer, bool $diskexists)
  * Returns whether a GCP instance status is a terminal non-running state.
  *
  * STOPPING and SUSPENDING mean the VM is leaving (or never entering) RUNNING.
- * STOPPED, TERMINATED and SUSPENDED are treated as terminal once observed:
- * after a completed start/create operation they indicate the VM is not coming up.
+ * STOPPED, TERMINATED and SUSPENDED are treated as terminal once the post-start
+ * grace window has elapsed: after a non-blocking start/create they can still
+ * appear briefly while GCP accepts the operation.
  *
  * @param string $status GCP instance status string.
  * @return bool
@@ -308,6 +448,11 @@ function guacamole_apply_status_poll(
     }
 
     if (guacamole_gcp_status_is_terminal($gcpstatus)) {
+        // Non-blocking start/create can still report TERMINATED or STOPPED for a
+        // short time. Keep polling during the grace window instead of failing.
+        if (guacamole_start_in_grace_period($computer, $now)) {
+            return $result;
+        }
         if ($computer) {
             $result->computer = guacamole_mark_computer_start_failed($computer);
         }

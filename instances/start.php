@@ -78,8 +78,11 @@ if ($computerid) {
     $guacamolecomputer = $DB->get_record('guacamole_computers', ['userid' => $userid, 'imageid' => $imageid]);
 }
 
-$stateblocked = $guacamolecomputer != null &&
-    in_array($guacamolecomputer->state, ['deleting', 'loading', 'creating', 'shutdown']);
+$computerrecord = $guacamolecomputer ?: null;
+$stateblocked = guacamole_computer_start_is_blocked($computerrecord);
+$canstart = $instancesavailables > 0
+    || guacamole_user_holds_instance_slot($computerrecord)
+    || computerStartedByUser($userid, $imageid) != null;
 
 $title       = get_string('vm_title', 'guacamole');
 $creating    = get_string('vm_creating', 'guacamole');
@@ -123,7 +126,7 @@ echo '<h1>' . s($title) . '</h1>';
 
 if ($stateblocked) {
     echo '<p class="msg">' . s($trylater) . '</p>';
-} else if ($instancesavailables > 0 || computerStartedByUser($userid, $imageid) != null) {
+} else if ($canstart) {
     // Initial message shown before load.php responds (unknown if new or restart).
     echo '<p class="msg" id="status-msg">' . s($creating) . '</p>';
     echo '<div class="bar-wrap"><div class="bar" id="bar"></div></div>';
@@ -220,12 +223,15 @@ if ($stateblocked) {
     echo '}';
 
     echo 'var loadParams=new URLSearchParams(' . $params . ');';
+    echo 'var loadRetries=0;';
+    echo 'var loadRetryMax=8;';
     echo 'function requestLoad(){';
     echo '  fetch(' . $loadurl . ',{method:"POST",body:loadParams})';
     echo '    .then(function(r){if(!r.ok){throw new Error(r.status);}return r.json();})';
     echo '    .then(function(data){';
+    echo '      loadRetries=0;';
     echo '      if(data.inProgress){setTimeout(requestLoad,5000);return;}';
-    echo '      if(data.error){throw new Error(data.error);}';
+    echo '      if(data.error){showError(data.error);return;}';
     echo '      clearInterval(phase1);';
     echo '      urlG=data.urlG;';
     echo '      waitSecs=data.waitSecs||0;';
@@ -233,7 +239,11 @@ if ($stateblocked) {
     echo '      if(waitSecs===0){setProgress(100);setTimeout(function(){document.location.href=urlG;},600);}';
     echo '      else{pollStarted=Date.now();setTimeout(pollStatus,5000);}';
     echo '    })';
-    echo '    .catch(function(e){showError(e&&e.message?e.message:null);});';
+    echo '    .catch(function(e){';
+    echo '      loadRetries++;';
+    echo '      if(loadRetries<=loadRetryMax){setTimeout(requestLoad,5000);return;}';
+    echo '      showError(e&&e.message?e.message:null);';
+    echo '    });';
     echo '}';
     echo 'requestLoad();';
     echo '</script>';

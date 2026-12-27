@@ -65,7 +65,85 @@ function subirfilejson() {
 }
 
 /**
+ * Returns the Compute Engine disk type URL for the configured zone.
+ *
+ * @return string Fully-qualified disk type resource URL.
+ */
+function guacamole_gcp_disk_type_url(): string {
+    global $CFG;
+
+    $disktype = $CFG->guacamole_disk_type ?? 'pd-ssd';
+    return 'projects/' . $CFG->guacamole_project_cloud . '/zones/' . $CFG->guacamole_zone_cloud .
+        '/diskTypes/' . $disktype;
+}
+
+/**
+ * Returns the Compute Engine image URL for a lab image name.
+ *
+ * @param string $imagename Cloud image name.
+ * @return string Image resource URL.
+ */
+function guacamole_gcp_image_url(string $imagename): string {
+    global $CFG;
+
+    return 'https://www.googleapis.com/compute/v1/projects/' . $CFG->guacamole_project_cloud .
+        '/global/images/' . $imagename;
+}
+
+/**
+ * Builds initializeParams that create a persistent boot disk with the instance.
+ *
+ * @param string $diskname Disk name, matching the instance name.
+ * @param string $imagename Cloud image used as the disk source.
+ * @return Google_Service_Compute_AttachedDiskInitializeParams
+ */
+function guacamole_boot_disk_initialize_params(
+    string $diskname,
+    string $imagename
+): Google_Service_Compute_AttachedDiskInitializeParams {
+    $params = new Google_Service_Compute_AttachedDiskInitializeParams();
+    $params->setDiskName($diskname);
+    $params->setSourceImage(guacamole_gcp_image_url($imagename));
+    $params->setDiskType(guacamole_gcp_disk_type_url());
+
+    return $params;
+}
+
+/**
+ * Builds a persistent boot disk attachment that survives instance deletion.
+ *
+ * autoDelete MUST stay false so Stop labs / deleteinstance() leave the student's
+ * disk in place, matching the previous disks.insert + attach flow.
+ *
+ * @param string|null $sourcelink Existing disk self link, or null when creating from an image.
+ * @param Google_Service_Compute_AttachedDiskInitializeParams|null $initializeparams Disk creation params.
+ * @return Google_Service_Compute_AttachedDisk
+ */
+function guacamole_persistent_boot_disk(
+    ?string $sourcelink = null,
+    ?Google_Service_Compute_AttachedDiskInitializeParams $initializeparams = null
+): Google_Service_Compute_AttachedDisk {
+    $primarydisk = new Google_Service_Compute_AttachedDisk();
+    $primarydisk->setBoot(true);
+    $primarydisk->setDeviceName('primary');
+    $primarydisk->setMode('READ_WRITE');
+    $primarydisk->setType('PERSISTENT');
+    $primarydisk->setAutoDelete(false);
+    if ($initializeparams !== null) {
+        $primarydisk->setInitializeParams($initializeparams);
+    } else {
+        $primarydisk->setSource($sourcelink);
+    }
+
+    return $primarydisk;
+}
+
+/**
  * Creates a new GCP Compute Engine instance cloned from the image for the given user.
+ *
+ * The insert is non-blocking: load.php returns while GCP is still creating the
+ * disk and VM, and instances/status.php polls until the instance is RUNNING.
+ * crearConexion() uses the instance hostname, so the VM does not need an IP yet.
  *
  * @param int $imageid The guacamole_images record ID.
  * @param int $userid The Moodle user ID.
@@ -102,38 +180,21 @@ function createinstance($imageid, $userid) {
     $googlenetworkinterface->setAccessConfigs([$accessconfig]);
 
     $instance->setNetworkInterfaces([$googlenetworkinterface]);
-    // Le pongo un disco
 
     if (!existdisk($instancia)) {
-        $newdisk = new Google_Service_Compute_Disk();
-        $newdisk->setName($instancia);
-        $disktype = $CFG->guacamole_disk_type ?? 'pd-ssd';
-        $newdisk->setType('projects/' . $CFG->guacamole_project_cloud . '/zones/' . $CFG->guacamole_zone_cloud . '/diskTypes/' . $disktype);
-        $imagedisk = $image->cloudimage;
-        $newdisk->setSourceImage('https://www.googleapis.com/compute/v1/projects/' . $CFG->guacamole_project_cloud . '/global/images/' . $imagedisk);
-        $insertdiskoperation = $service->disks->insert($project, $zone, $newdisk);
-        if (waitForZoneOperationCompletion($service, $project, $zone, $insertdiskoperation->getName()) > 0) {
-            throw new moodle_exception('gcperror', 'mod_guacamole', '', 'Error inserting disk: ' . $instancia);
-        }
+        // Create the VM and its persistent boot disk in a single insert so this
+        // request does not wait for a separate disks.insert operation.
+        $primarydisk = guacamole_persistent_boot_disk(
+            null,
+            guacamole_boot_disk_initialize_params($instancia, $image->cloudimage)
+        );
+    } else {
+        $bootdisk = $service->disks->get($project, $zone, $instancia);
+        $primarydisk = guacamole_persistent_boot_disk($bootdisk->getSelfLink());
     }
 
-    $bootdisk = $service->disks->get($project, $zone, $instancia);
-    if ("READY" !== $bootdisk->getStatus()) {
-        throw new moodle_exception('gcperror', 'mod_guacamole', '', "Disk not ready after insert: " . $instancia);
-    }
-
-    $primarydisk = new Google_Service_Compute_AttachedDisk();
-    $primarydisk->setBoot("TRUE");
-    $primarydisk->setDeviceName("primary");
-    $primarydisk->setMode("READ_WRITE");
-    $primarydisk->setSource($bootdisk->getSelfLink());
-    $primarydisk->setType("PERSISTENT");
     $instance->setDisks([$primarydisk]);
-
-    $response = $service->instances->insert($project, $zone, $instance);
-    if (waitForZoneOperationCompletion($service, $project, $zone, $response->getName()) > 0) {
-        throw new moodle_exception('gcperror', 'mod_guacamole', '', 'Error inserting instance: ' . $instancia);
-    }
+    $service->instances->insert($project, $zone, $instance);
 }
 
 /**
@@ -145,22 +206,21 @@ function createinstance($imageid, $userid) {
 function existdisk($diskname) {
     global $CFG;
     $diskname = strtolower($diskname);
-    $exist = false;
     $service = new Google_Service_Compute(guacamole_gcp_client());
-    $project = $CFG->guacamole_project_cloud;
-    $zone = $CFG->guacamole_zone_cloud;
 
-    $optparams = [];
-
-    $response = $service->disks->listDisks($project, $zone, $optparams);
-    $array = $response['items'];
-    foreach ($array as $instance => $valor) {
-        $diskinstance = $array[$instance]['name'];
-        if (strcmp($diskname, $diskinstance) === 0) {
-            $exist = true;
+    try {
+        $service->disks->get(
+            $CFG->guacamole_project_cloud,
+            $CFG->guacamole_zone_cloud,
+            $diskname
+        );
+        return true;
+    } catch (Google_Service_Exception $e) {
+        if ((int) $e->getCode() === 404) {
+            return false;
         }
+        throw $e;
     }
-    return $exist;
 }
 
 /**
@@ -248,22 +308,22 @@ function stopvm($instance) {
  */
 function existinstance($instance) {
     global $CFG;
-    $exist = false;
+    $instance = strtolower($instance);
     $service = new Google_Service_Compute(guacamole_gcp_client());
-    $project = $CFG->guacamole_project_cloud;
-    $zone = $CFG->guacamole_zone_cloud;
 
-    $optparams = [];
-
-    $response = $service->instances->listInstances($project, $zone, $optparams);
-    $array = $response['items'];
-    foreach ($array as $instancearray => $valor) {
-        $diskinstance = $array[$instancearray]['name'];
-        if (strcmp($instance, $diskinstance) === 0) {
-            $exist = true;
+    try {
+        $service->instances->get(
+            $CFG->guacamole_project_cloud,
+            $CFG->guacamole_zone_cloud,
+            $instance
+        );
+        return true;
+    } catch (Google_Service_Exception $e) {
+        if ((int) $e->getCode() === 404) {
+            return false;
         }
+        throw $e;
     }
-    return $exist;
 }
 
 /**
@@ -304,6 +364,9 @@ function getinstancestatus($instance) {
 /**
  * Starts a stopped GCP Compute Engine instance.
  *
+ * The start request is non-blocking. instances/status.php polls getinstancestatus()
+ * until GCP reports RUNNING.
+ *
  * @param string $instance The instance name to start.
  * @return \Google_Service_Compute_Operation The start operation response.
  */
@@ -321,9 +384,6 @@ function startinstance($instance) {
             email_to_user($admin, $admin, "Error iniciando la instancia: " . $instance, "Exception: " . $e);
         }
         throw $e;
-    }
-    if (waitForZoneOperationCompletion($service, $project, $zone, $response->getName()) > 0) {
-        throw new moodle_exception('gcperror', 'mod_guacamole', '', 'Error starting instance: ' . $instance);
     }
     return $response;
 }

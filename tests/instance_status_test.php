@@ -318,15 +318,37 @@ final class instance_status_test extends \advanced_testcase {
     }
 
     /**
-     * Asynchronous polling fails immediately on a terminal GCP state.
+     * Asynchronous polling keeps loading when TERMINATED is observed just after start.
+     */
+    public function test_status_poll_terminated_during_grace_keeps_loading(): void {
+        global $DB;
+
+        $user = $this->getDataGenerator()->create_user();
+        $computer = $this->create_loading_computer($user);
+        $computer->timelaststart = 1000;
+        $DB->update_record('guacamole_computers', $computer);
+
+        $result = guacamole_apply_status_poll($computer, 'TERMINATED', 1000 + GUACAMOLE_START_GRACE_SECS - 1);
+        $stored = $DB->get_record('guacamole_computers', ['id' => $computer->id], '*', MUST_EXIST);
+
+        $this->assertFalse($result->ready);
+        $this->assertFalse($result->failed);
+        $this->assertFalse($result->timedout);
+        $this->assertEquals('loading', $stored->state);
+    }
+
+    /**
+     * Asynchronous polling fails on a terminal GCP state after the start grace window.
      */
     public function test_status_poll_terminal_marks_failed(): void {
         global $DB;
 
         $user = $this->getDataGenerator()->create_user();
         $computer = $this->create_loading_computer($user);
+        $computer->timelaststart = 1000;
+        $DB->update_record('guacamole_computers', $computer);
 
-        $result = guacamole_apply_status_poll($computer, 'TERMINATED', time());
+        $result = guacamole_apply_status_poll($computer, 'TERMINATED', 1000 + GUACAMOLE_START_GRACE_SECS);
         $stored = $DB->get_record('guacamole_computers', ['id' => $computer->id], '*', MUST_EXIST);
 
         $this->assertFalse($result->ready);
