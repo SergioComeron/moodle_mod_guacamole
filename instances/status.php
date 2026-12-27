@@ -43,6 +43,9 @@ if ($userid !== (int)$USER->id) {
     exit;
 }
 
+// Release the session lock before the GCP instance status lookup.
+\core\session\manager::write_close();
+
 $imageid = optional_param('img', 0, PARAM_INT);
 $image   = $DB->get_record('guacamole_images', ['id' => $imageid]);
 $user    = $DB->get_record('user', ['id' => $userid]);
