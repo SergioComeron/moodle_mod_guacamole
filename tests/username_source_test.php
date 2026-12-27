@@ -29,12 +29,14 @@ defined('MOODLE_INTERNAL') || die();
 global $CFG;
 require_once($CFG->dirroot . '/mod/guacamole/lib.php');
 require_once($CFG->libdir . '/ddllib.php');
+require_once($CFG->libdir . '/adminlib.php');
 
 /**
- * Tests for guacamole_resolve_username() and guacamole_oidc_username().
+ * Tests for guacamole_resolve_username(), guacamole_oidc_username() and OIDC settings.
  *
  * @covers ::guacamole_resolve_username
  * @covers ::guacamole_oidc_username
+ * @covers ::guacamole_is_oidc_available
  * @covers \mod_guacamole\task\cron_task
  */
 final class username_source_test extends \advanced_testcase {
@@ -48,10 +50,16 @@ final class username_source_test extends \advanced_testcase {
      */
     private $oidctablepreexisted = false;
 
+    /**
+     * @var bool Whether this test created a stub auth_oidc plugin directory.
+     */
+    private $createdoidcplugin = false;
+
     protected function setUp(): void {
         parent::setUp();
         $this->resetAfterTest();
         $this->createdoidctable = false;
+        $this->createdoidcplugin = false;
 
         global $CFG, $DB;
         $this->oidctablepreexisted = $DB->get_manager()->table_exists('auth_oidc_token');
@@ -60,6 +68,7 @@ final class username_source_test extends \advanced_testcase {
 
     protected function tearDown(): void {
         $this->drop_temporary_oidc_table();
+        $this->remove_stub_oidc_plugin();
         parent::tearDown();
     }
 
@@ -90,21 +99,86 @@ final class username_source_test extends \advanced_testcase {
     }
 
     /**
-     * OIDC mode throws when the auth_oidc_token table does not exist.
+     * The helper reports whether the auth_oidc plugin directory is present.
      */
-    public function test_oidc_mode_throws_when_token_table_missing(): void {
+    public function test_is_oidc_available_matches_plugin_directory(): void {
+        $plugindir = \core_component::get_plugin_directory('auth', 'oidc');
+        $this->assertSame($plugindir !== null, guacamole_is_oidc_available());
+
+        $this->hide_oidc_plugin_if_present();
+        $this->assertFalse(guacamole_is_oidc_available());
+        $this->assertNull(\core_component::get_plugin_directory('auth', 'oidc'));
+
+        $this->stub_oidc_plugin_if_missing();
+        $this->assertTrue(guacamole_is_oidc_available());
+        $this->assertNotNull(\core_component::get_plugin_directory('auth', 'oidc'));
+    }
+
+    /**
+     * The username source setting is omitted when auth_oidc is not installed.
+     */
+    public function test_username_source_setting_hidden_when_oidc_unavailable(): void {
+        $this->hide_oidc_plugin_if_present();
+
+        $page = $this->load_guacamole_admin_settings();
+        $settings = (array) $page->settings;
+        $this->assertArrayNotHasKey('guacamole_username_source', $settings);
+        $this->assertArrayHasKey('guacamole_user', $settings);
+    }
+
+    /**
+     * The username source setting is shown when auth_oidc is installed.
+     */
+    public function test_username_source_setting_shown_when_oidc_available(): void {
+        $this->stub_oidc_plugin_if_missing();
+
+        $page = $this->load_guacamole_admin_settings();
+        $settings = (array) $page->settings;
+        $this->assertArrayHasKey('guacamole_username_source', $settings);
+        $this->assertInstanceOf(\admin_setting_configselect::class, $settings['guacamole_username_source']);
+    }
+
+    /**
+     * OIDC mode falls back to the Moodle username when auth_oidc is not installed.
+     */
+    public function test_oidc_mode_falls_back_when_plugin_missing(): void {
+        $this->hide_oidc_plugin_if_present();
         $this->drop_oidc_table_if_present();
         set_config('guacamole_username_source', 'oidc');
 
-        $user = $this->getDataGenerator()->create_user();
+        $user = $this->getDataGenerator()->create_user(['username' => 'fallbackuser']);
 
-        try {
-            guacamole_resolve_username($user);
-            $this->fail('Expected moodle_exception when auth_oidc_token is missing.');
-        } catch (\moodle_exception $e) {
-            $this->assertSame('noidcusername', $e->errorcode);
-            $this->assertSame('mod_guacamole', $e->module);
-        }
+        $this->assertSame('fallbackuser', guacamole_resolve_username($user));
+        $this->assertSame('fallbackuser', guacamole_resolve_username((int) $user->id));
+    }
+
+    /**
+     * OIDC mode falls back when a leftover token table exists but auth_oidc is gone.
+     */
+    public function test_oidc_mode_falls_back_when_plugin_missing_but_table_exists(): void {
+        $this->hide_oidc_plugin_if_present();
+        $this->create_oidc_table_if_missing();
+        set_config('guacamole_username_source', 'oidc');
+
+        $user = $this->getDataGenerator()->create_user(['username' => 'leftoveruser']);
+        $this->insert_oidc_token($user->id, 'entra@example.edu');
+
+        $this->assertSame('leftoveruser', guacamole_resolve_username($user));
+        $this->assertSame('leftoveruser', guacamole_resolve_username((int) $user->id));
+    }
+
+    /**
+     * OIDC mode falls back to the Moodle username when the token table is missing.
+     */
+    public function test_oidc_mode_falls_back_when_token_table_missing(): void {
+        $this->stub_oidc_plugin_if_missing();
+        $this->drop_oidc_table_if_present();
+        set_config('guacamole_username_source', 'oidc');
+
+        $user = $this->getDataGenerator()->create_user(['username' => 'notableuser']);
+
+        $this->assertSame('notableuser', guacamole_resolve_username($user));
+        $this->assertSame('notableuser', guacamole_resolve_username((int) $user->id));
 
         try {
             guacamole_oidc_username((int) $user->id);
@@ -120,6 +194,7 @@ final class username_source_test extends \advanced_testcase {
     public function test_oidc_mode_returns_newest_non_empty_username(): void {
         global $DB;
 
+        $this->stub_oidc_plugin_if_missing();
         $this->create_oidc_table_if_missing();
         set_config('guacamole_username_source', 'oidc');
 
@@ -142,6 +217,7 @@ final class username_source_test extends \advanced_testcase {
      * OIDC mode throws when the user has no stored token.
      */
     public function test_oidc_mode_throws_when_user_has_no_token(): void {
+        $this->stub_oidc_plugin_if_missing();
         $this->create_oidc_table_if_missing();
         set_config('guacamole_username_source', 'oidc');
 
@@ -161,6 +237,7 @@ final class username_source_test extends \advanced_testcase {
      * OIDC mode throws when every stored oidcusername for the user is empty.
      */
     public function test_oidc_mode_throws_when_all_usernames_are_empty(): void {
+        $this->stub_oidc_plugin_if_missing();
         $this->create_oidc_table_if_missing();
         set_config('guacamole_username_source', 'oidc');
 
@@ -182,7 +259,8 @@ final class username_source_test extends \advanced_testcase {
     public function test_cron_leaves_started_machine_when_oidc_username_missing(): void {
         global $CFG, $DB;
 
-        $this->drop_oidc_table_if_present();
+        $this->stub_oidc_plugin_if_missing();
+        $this->create_oidc_table_if_missing();
         set_config('guacamole_username_source', 'oidc');
 
         $user = $this->getDataGenerator()->create_user();
@@ -234,6 +312,19 @@ final class username_source_test extends \advanced_testcase {
         $this->assertNotFalse($shutdownpos);
         $this->assertLessThan($shutdownpos, $resolvepos);
         $this->assertStringContainsString('catch (\\moodle_exception $e)', $source);
+    }
+
+    /**
+     * Load the Guacamole admin settings page with a full admin tree.
+     *
+     * @return \admin_settingpage The plugin settings page.
+     */
+    private function load_guacamole_admin_settings(): \admin_settingpage {
+        $this->setAdminUser();
+        $root = admin_get_root(true, true);
+        $page = $root->locate('modsettingguacamole');
+        $this->assertInstanceOf(\admin_settingpage::class, $page);
+        return $page;
     }
 
     /**
@@ -301,5 +392,77 @@ final class username_source_test extends \advanced_testcase {
             $dbman->drop_table(new \xmldb_table('auth_oidc_token'));
         }
         $this->createdoidctable = false;
+    }
+
+    /**
+     * Create a stub auth_oidc plugin directory when the plugin is not installed.
+     */
+    private function stub_oidc_plugin_if_missing(): void {
+        global $CFG;
+
+        if (guacamole_is_oidc_available()) {
+            return;
+        }
+
+        $plugindir = $CFG->dirroot . '/auth/oidc';
+        if (!is_dir($plugindir) && !mkdir($plugindir, 0777, true) && !is_dir($plugindir)) {
+            $this->fail('Could not create a stub auth_oidc plugin directory.');
+        }
+
+        $versionfile = $plugindir . '/version.php';
+        $versionphp = "<?php\ndefined('MOODLE_INTERNAL') || die();\n"
+            . "\$plugin = new stdClass();\n"
+            . "\$plugin->component = 'auth_oidc';\n"
+            . "\$plugin->version = 2024010100;\n";
+        if (file_put_contents($versionfile, $versionphp) === false) {
+            $this->fail('Could not write a stub auth_oidc version.php.');
+        }
+
+        $this->createdoidcplugin = true;
+        $this->reset_plugin_caches();
+        $this->assertTrue(guacamole_is_oidc_available());
+    }
+
+    /**
+     * Skip tests that need auth_oidc to be absent when the plugin is installed.
+     */
+    private function hide_oidc_plugin_if_present(): void {
+        if (guacamole_is_oidc_available()) {
+            $this->markTestSkipped('auth_oidc is installed on this site.');
+        }
+        $this->reset_plugin_caches();
+        $this->assertFalse(guacamole_is_oidc_available());
+    }
+
+    /**
+     * Remove a stub auth_oidc plugin created by this test.
+     */
+    private function remove_stub_oidc_plugin(): void {
+        global $CFG;
+
+        if (!$this->createdoidcplugin) {
+            return;
+        }
+
+        $plugindir = $CFG->dirroot . '/auth/oidc';
+        $versionfile = $plugindir . '/version.php';
+        if (is_file($versionfile)) {
+            unlink($versionfile);
+        }
+        if (is_dir($plugindir)) {
+            rmdir($plugindir);
+        }
+        $this->createdoidcplugin = false;
+        $this->reset_plugin_caches();
+    }
+
+    /**
+     * Reset Moodle plugin caches after changing the auth_oidc directory.
+     */
+    private function reset_plugin_caches(): void {
+        \core_component::reset();
+        if (method_exists('\core_plugin_manager', 'reset_caches')) {
+            \core_plugin_manager::reset_caches();
+        }
     }
 }
